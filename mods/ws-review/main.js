@@ -13,9 +13,10 @@
 // changed words, wraps long lines, and can be shown side by side.
 import { View, div, svg } from "gpui-kit";
 import { v_flex, h_flex, TextareaState, Textarea, ScrollHandle } from "gpui-base";
-import { exec, theme, settings, focused, panes, spaces, agents, layout, window, notify, openOverlay, appHome, writeTextFile, readTextFile, shared, setShared, run } from "herdr";
+import { exec, theme, settings, focused, panes, spaces, agents, layout, window, notify, openOverlay, appHome, writeTextFile, readTextFile, shared, setShared, run, nextCommand, checking } from "herdr";
 import { REQUEST, CLAIM, LOG, MENU, post, view, openDialog, moreMenu, commitMenu, menuSize, commitOptions, planCommit, pushSteps } from "./git-actions.js";
 import { markWords, sideBySide, parseDiff } from "./diff-words.js";
+import { MergeEditor, CURRENT } from "./merge-editor.js";
 export { parseDiff };
 
 const READ = ["--no-optional-locks", "-c", "core.fsmonitor=false", "-c", "color.ui=never"];
@@ -180,6 +181,8 @@ export default class Review extends View {
     this.openStaged = false; // the open file's staged diff (Staged Changes) or the working tree's (Changes)
     this.hot = null;        // the row under the pointer: its icons show
     this.scroll = ScrollHandle.new(); // the diff's position: a newly opened file goes to its first change
+    this.merge = null;      // the merge editor (a nested view), shown in the diff's place for a file in conflict
+    this.mergeSeen = /** @type {any} */ (shared(CURRENT))?.at ?? 0;
     this.toFirst = false;
     this.diff = null;       // parseDiff result for the open file
     this.range = null;      // { from, to } row indexes
@@ -208,6 +211,22 @@ export default class Review extends View {
     this.message.on("submit", (e, cx) => { if (e.secondary) this.commit("commit", cx); });
     this.refresh(cx);
     cx.timer.every(3000, (cx) => { this.pump(cx); if (this.visible()) this.refresh(cx); });
+    // Key commands ("ws-review:<command>"): resolve (the first file in conflict, in the merge editor),
+    // merge-next|prev|current|incoming|reset|complete (the merge editor's), continue / abort a merge,
+    // rebase, cherry-pick or revert.
+    if (!checking()) cx.spawn(async (cx) => {
+      for (;;) {
+        const c = await nextCommand().catch(() => null);
+        // Never spin: an empty or failed wait (a reload can cause them) waits a moment before the next.
+        if (!c) { await cx.sleep(500); continue; }
+        await cx.sleep(1);
+        if (c === "resolve") { const f = this.files.find((x) => x.conflict); if (f) this.pick(f.path, false, cx); }
+        else if (c.startsWith("merge-") && this.merge) this.merge.set_props({ ...this.mergeProps, cmd: c.slice(6), cmdAt: Date.now() });
+        else if (c === "continue" && !this.files.some((f) => f.conflict)) this.operate("continue", cx);
+        else if (c === "abort") this.operate("abort", cx);
+        cx.notify();
+      }
+    });
   }
 
   // Only poll git while the panel shows Changes and the window is up.
@@ -239,7 +258,7 @@ export default class Review extends View {
       try {
         const top = await exec("git", ["rev-parse", "--show-toplevel"], { cwd, on });
         this.cwd = cwd; this.space = space;
-        if (top.code !== 0) { this.root = null; this.files = []; this.head = { branch: null, upstream: null, ahead: 0, behind: 0 }; this.error = "Not a git repository"; return; }
+        if (top.code !== 0) { this.root = null; this.files = []; this.head = { branch: null, upstream: null, ahead: 0, behind: 0 }; this.operation = null; this.error = "Not a git repository"; return; }
         const root = top.stdout.trim();
         if (root !== this.root) {
           this.open = null; this.diff = null; this.range = null; this.key = null; this.collapsed = new Set();
@@ -250,6 +269,11 @@ export default class Review extends View {
         if (st.code !== 0) throw new Error(st.stderr.trim());
         this.files = parseStatus(st.stdout);
         this.noCommits = /^## (?:No commits yet|Initial commit) on /.test(st.stdout);
+        // A merge, rebase, cherry-pick or revert under way (its files in the git folder).
+        const ops = await exec("sh", ["-c", 'd=$(git rev-parse --git-dir) || exit 0; for f in MERGE_HEAD rebase-merge rebase-apply CHERRY_PICK_HEAD REVERT_HEAD; do [ -e "$d/$f" ] && echo "$f"; done; true'], { cwd: root, on }).catch(() => null);
+        const found = (ops?.stdout ?? "").split("\n").filter(Boolean);
+        this.operation = found.includes("rebase-merge") || found.includes("rebase-apply") ? "rebase"
+          : found.includes("MERGE_HEAD") ? "merge" : found.includes("CHERRY_PICK_HEAD") ? "cherry-pick" : found.includes("REVERT_HEAD") ? "revert" : null;
         this.head = parseBranch(st.stdout);
         const rm = await this.git(["remote"]);
         this.remotes = rm.code === 0 ? rm.stdout.split("\n").filter(Boolean) : [];
@@ -264,6 +288,7 @@ export default class Review extends View {
           const first = this.files.find((f) => f.accepted) ?? this.files.find((f) => f.pending);
           this.open = first?.path ?? null; this.openStaged = Boolean(first?.accepted); this.toFirst = true;
         }
+        if (this.open && !this.openStaged && this.file(this.open)?.conflict) this.showMerge(this.open, cx);
         if (this.open && (st.stdout !== this.key || !this.diff)) await this.load(this.open);
         this.key = st.stdout;
       } catch (e) {
@@ -328,6 +353,8 @@ export default class Review extends View {
   }
 
   pick(path, staged, cx) {
+    // A file in conflict opens in the merge editor, in the diff's place.
+    if (!staged && this.file(path)?.conflict) this.showMerge(path, cx);
     this.full = false; this.toFirst = true;
     this.open = path; this.openStaged = staged; this.diff = null; this.range = null; this.confirm = null;
     cx.spawn(async (cx) => { await this.load(path); cx.notify(); });
@@ -493,6 +520,28 @@ export default class Review extends View {
     if (paths.length) this.act("Unstage all", [this.unstageArgs(paths)], cx);
   }
 
+  /** The merge editor shows `path` (made the first time; from an event or a task, never render). */
+  showMerge(path, cx) {
+    if (!this.root) return;
+    this.mergeProps = { root: this.root, path, on: this.on, height: this.mergeH ?? null };
+    if (this.merge) this.merge.set_props(this.mergeProps);
+    else this.merge = cx.new(MergeEditor, this.mergeProps);
+  }
+
+  /** Continue (once no file is in conflict) or Abort (asks once) the merge, rebase, cherry-pick or revert. */
+  operate(action, cx) {
+    const op = this.operation;
+    if (!op || this.op) return;
+    if (action === "abort" && this.confirm !== "abort") { this.confirm = "abort"; cx.notify(); return; }
+    this.confirm = null;
+    const msg = this.message.value().trim();
+    const steps = action === "abort" ? [[op, "--abort"]]
+      : op === "merge" ? [msg ? ["commit", "-m", msg] : ["commit", "--no-edit"]]
+        : [["-c", "core.editor=true", op, "--continue"]];
+    post({ title: `${action === "abort" ? "Abort" : "Continue"} ${op}`, cwd: this.root, on: this.on, steps, after: action === "continue" && op === "merge" && msg ? { clearMessage: true } : {} });
+    this.pump(cx);
+  }
+
   /** Open File: the Files panel shows it (ws-files takes "ws.files.open"). */
   openFile(path) {
     if (!this.root) return;
@@ -593,10 +642,11 @@ export default class Review extends View {
         .child(div().flex_none().max_w(260).truncate().text_color(color).when(deleted, (e) => e.line_through()).child(name))
         .when(!tree && parts.length > 0, (e) => e.child(div().flex_1().min_w(0).truncate().text_size(11).text_color(t.dim).child(parts.join("/")))))
       .when(show, (e) => e.child(h_flex().flex_none().gap(1).items_center()
+        .when(f.conflict && !staged, (e) => e.child(this.iconBtn(`rv-merge-${key}`, "merge", "Open in Merge Editor", (cx) => this.pick(f.path, false, cx), t)))
         .when(!deleted, (e) => e.child(this.iconBtn(`rv-open-${key}`, "open-file", "Open File", () => this.openFile(f.path), t)))
         .when(confirming, (e) => e.child(this.btn(`rv-discard-${key}`, f.fresh ? "Delete file?" : "Discard?", (cx) => this.discard(f.path, cx), t, "bad")))
-        .when(!staged && !confirming, (e) => e.child(this.iconBtn(`rv-discard-${key}`, "discard", "Discard Changes", (cx) => this.discard(f.path, cx), t)))
-        .when(!staged, (e) => e.child(this.iconBtn(`rv-stage-${key}`, "plus", "Stage Changes", (cx) => this.stage(f.path, cx), t)))
+        .when(!staged && !confirming && !f.conflict, (e) => e.child(this.iconBtn(`rv-discard-${key}`, "discard", "Discard Changes", (cx) => this.discard(f.path, cx), t)))
+        .when(!staged, (e) => e.child(this.iconBtn(`rv-stage-${key}`, "plus", f.conflict ? "Stage (mark as resolved, as the file is now)" : "Stage Changes", (cx) => this.stage(f.path, cx), t)))
         .when(staged, (e) => e.child(this.iconBtn(`rv-unstage-${key}`, "minus", "Unstage Changes", (cx) => this.unstage(f.path, cx), t)))))
       .child(div().w(12).flex_none().text_center().text_size(11).font_medium().text_color(color).child(l));
   }
@@ -613,7 +663,7 @@ export default class Review extends View {
   /** One section's rows, as a list or a tree, in the chosen order. */
   rows(files, section, t) {
     const v = view();
-    const staged = section === "s";
+    const staged = section === "s"; // "m" (Merge Changes) and "c" (Changes) are both the working tree's
     if (v.mode !== "tree") return sortFiles(files, v.sort).map((f) => this.fileRow(f, t, 0, false, staged));
     return treeRows(files, v.sort, this.collapsed, section).map((r) => (r.kind === "dir" ? this.dirRow(r, t) : this.fileRow(r.f, t, r.depth, true, staged)));
   }
@@ -719,16 +769,26 @@ export default class Review extends View {
 
   render(cx) {
     const t = theme();
+    // The merge editor moved on to the next file in conflict: select it in the list too.
+    const moved = /** @type {any} */ (shared(CURRENT));
+    if (moved?.at && moved.at !== this.mergeSeen) {
+      this.mergeSeen = moved.at;
+      if (moved.root === this.root) {
+        if (moved.path) { this.open = moved.path; this.openStaged = false; }
+        this.key = null; this.refresh(cx); // a file was resolved: show it staged now
+      }
+    }
     const loc = this.location();
     if (!this.loading && loc.cwd && loc.cwd !== this.cwd) this.refresh(cx);
     this.pump(cx);
     const mono = settings().font_family ?? "JetBrains Mono";
-    // A partly staged file is in both lists, as in VS Code.
-    const pending = this.files.filter((f) => f.pending), accepted = this.files.filter((f) => f.accepted);
-    const pendingRows = this.rows(pending, "c", t), acceptedRows = this.rows(accepted, "s", t);
-    const listRows = pendingRows.length + acceptedRows.length + (accepted.length ? 1 : 0) + (pending.length ? 1 : 0);
+    // A partly staged file is in both lists, as in VS Code; files in conflict are in Merge Changes, on top.
+    const merging = this.files.filter((f) => f.conflict);
+    const pending = this.files.filter((f) => f.pending && !f.conflict), accepted = this.files.filter((f) => f.accepted);
+    const pendingRows = this.rows(pending, "c", t), acceptedRows = this.rows(accepted, "s", t), mergeRows = this.rows(merging, "m", t);
+    const listRows = pendingRows.length + acceptedRows.length + mergeRows.length + (accepted.length ? 1 : 0) + (pending.length ? 1 : 0) + (merging.length ? 1 : 0);
     const TOOL = 28;
-    const body = Math.max(0, this.height - this.topH - TOOL - (this.range ? 40 : 0));
+    const body = Math.max(0, this.height - this.topH - TOOL - (this.range ? 40 : 0) - (this.operation ? 36 : 0));
     const listH = Math.min(Math.max(60, listRows * FILE_H + 24), Math.floor(body * 0.45));
     const diffH = Math.max(0, body - listH - 1);
     const f = this.open ? this.file(this.open) : null;
@@ -743,6 +803,7 @@ export default class Review extends View {
       .child(div().w(12).flex_none());
     const list = div().id("rv-files").w_full().h(listH).flex_none().overflow_y_scrollbar().border_b(1).border_color(t.border)
       .child(v_flex().p(6).w_full()
+        .when(merging.length > 0, (e) => e.child(section("MERGE CHANGES", merging.length, [])).children(mergeRows))
         .when(accepted.length > 0, (e) => e.child(section("STAGED CHANGES", accepted.length, [
           this.iconBtn("rv-unstage-all", "minus", "Unstage All Changes", (cx) => this.unstageAll(cx), t),
         ])).children(acceptedRows))
@@ -751,7 +812,24 @@ export default class Review extends View {
           this.iconBtn("rv-stage-all", "plus", "Stage All Changes", (cx) => this.stageAll(cx), t),
         ])).children(pendingRows))
         .when(this.files.length === 0, (e) => e.child(div().p(8).text_color(t.dim).child(this.error || (this.loading && !this.root ? "Loading…" : "No uncommitted changes")))));
-    const rows = this.diff?.rows ?? [];
+    const conflicts = this.files.filter((f) => f.conflict);
+    const OPS = { merge: "Merge", rebase: "Rebase", "cherry-pick": "Cherry-pick", revert: "Revert" };
+    const banner = this.operation
+      ? h_flex().h(36).flex_none().px(12).gap(6).items_center().border_b(1).border_color(t.border).bg(t.ansi3 + "14").text_size(12)
+        .child(div().flex_1().min_w(0).truncate().child(`${OPS[this.operation]} in progress${conflicts.length ? ` · ${conflicts.length} file${conflicts.length === 1 ? "" : "s"} in conflict` : " · no conflicts left"}`))
+        .child(this.btn("rv-op-abort", this.confirm === "abort" ? `Abort ${this.operation}?` : "Abort", (cx) => this.operate("abort", cx), t, "bad"))
+        .child(h_flex().id("rv-op-continue-wrap").tooltip(conflicts.length ? "Resolve and stage every conflicted file first" : `Finish the ${this.operation}`)
+          .child(this.btn("rv-op-continue", "Continue", (cx) => { if (!conflicts.length) this.operate("continue", cx); }, t, conflicts.length ? null : "ok")))
+      : null;
+    const openConflict = Boolean(f?.conflict) && !this.openStaged;
+    if (openConflict && !this.merge) cx.spawn(async (cx) => { this.showMerge(this.open, cx); cx.notify(); });
+    // The editor's height: the toolbar's and the diff's (passed in: hidden and shown again, it can't measure).
+    const mergeH = TOOL + diffH;
+    if (this.merge && mergeH !== this.mergeH) {
+      this.mergeH = mergeH;
+      cx.spawn(async (_cx) => { this.mergeProps = { ...this.mergeProps, height: mergeH }; this.merge?.set_props(this.mergeProps); });
+    }
+    const rows = openConflict ? [] : this.diff?.rows ?? [];
     const shownPath = this.open;
     const toolBtn = (id, label, on, onClick) => div().id(id).h(20).px(6).flex().flex_none().items_center().rounded(5).text_size(11).cursor_pointer()
       .text_color(on ? t.foreground : t.muted).when(on, (e) => e.bg(t.selected)).hover((s) => s.bg(t.hover)).on_click((_e, cx) => onClick(cx)).child(label);
@@ -780,7 +858,7 @@ export default class Review extends View {
     }
     const diff = v_flex().id("rv-diff").w_full().h(diffH).flex_none().overflow_y_scrollbar().track_scroll(this.scroll).font_family(mono).text_size(12)
       .when(Boolean(this.note), (e) => e.child(div().px(10).py(4).text_size(11).text_color(t.dim).child(this.note)))
-      .when(Boolean(shownPath) && Boolean(this.diff) && rows.length === 0, (e) => e.child(div().p(12).text_color(t.dim).child("No text diff (binary, empty or too large)")))
+      .when(!openConflict && Boolean(shownPath) && Boolean(this.diff) && rows.length === 0, (e) => e.child(div().p(12).text_color(t.dim).child("No text diff (binary, empty or too large)")))
       .children(body2)
       .when(this.truncated > 0 && !this.full, (e) => e.child(h_flex().px(10).py(6).gap(8).items_center().text_size(11.5).text_color(t.dim)
         .child(div().child(`${this.truncated} more lines`))
@@ -794,6 +872,9 @@ export default class Review extends View {
       : null;
     return v_flex().id("ws-review").size_full().min_h(0).rounded(10).overflow_hidden().bg(t.background).border_1().border_color(t.border).text_color(t.foreground).text_size(12.5)
       .on_size_change((size, cx) => { this.height = size.height / (Number(settings().zoom) || 1); cx.notify(); })
-      .child(this.sourceControl(t, pending, accepted)).child(list).child(tool).child(diff).when(footer !== null, (e) => e.child(footer));
+      .child(this.sourceControl(t, pending, accepted)).when(banner !== null, (e) => e.child(banner)).child(list)
+      .when(openConflict && Boolean(this.merge), (e) => e.child(div().w_full().h(TOOL + diffH).flex_none().child(this.merge)))
+      .when(!(openConflict && this.merge), (e) => e.child(tool).child(diff))
+      .when(footer !== null, (e) => e.child(footer));
   }
 }

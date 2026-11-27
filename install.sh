@@ -112,6 +112,17 @@ for f in workstation.json workstation.svg; do
   record "layouts/$f"
 done
 for dir in "$SRC"/mods/*/; do install_mod "$dir" "$(basename "$dir")"; done
+# Our mods this version no longer has (only folders carrying our marker).
+if [ -f "$MANIFEST" ]; then
+  while read -r entry; do
+    case "$entry" in
+      mods/*) name="${entry#mods/}"
+        if [ ! -d "$SRC/mods/$name" ] && [ "$name" != usage-limits ] && [ -e "$APP_HOME/$entry/$MARK" ]; then
+          rm -rf "${APP_HOME:?}/$entry" && say "removed $entry (no longer part of the Workstation)"
+        fi ;;
+    esac
+  done < "$MANIFEST"
+fi
 
 # ---------- 3. usage-limits (pinned) ----------
 UL="$(fetch "$(lock usage-limits 2)" "$(lock usage-limits 3)")"

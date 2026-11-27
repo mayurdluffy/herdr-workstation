@@ -18,4 +18,6 @@ copy comments.js ws-comment ws-comments ws-activity ws-prs
 copy git-actions.js ws-review ws-git
 copy space-look.js ws-spaces ws-picker
 copy diff-words.js ws-review ws-git-graph ws-prs
+copy merge.js ws-review
+copy merge-editor.js ws-review
 exit "$stale"

@@ -104,7 +104,10 @@ export default class PRs extends View {
     // repo / review / mine, open / closed, first (open the first PR), back, conversation / files / checks.
     cx.spawn(async (cx) => {
       for (;;) {
-        const c = await nextCommand();
+        const c = await nextCommand().catch(() => null);
+        // Never spin: an empty or failed wait (a reload can cause them) waits a moment before the next.
+        if (!c) { await cx.sleep(500); continue; }
+        await cx.sleep(1);
         if (["repo", "review", "mine"].includes(c)) { this.pr = null; this.setScope(c, cx); }
         else if (c === "open" || c === "closed") { this.pr = null; this.setState(c, cx); }
         else if (c === "first" && this.list[0]) this.open(this.list[0], cx);
@@ -490,7 +493,7 @@ export default class PRs extends View {
 
   threadCard(th, t, key) {
     const pr = this.pr;
-    return v_flex().id(`th-${key}`).mx(8).my(6).p(8).gap(6).rounded(7).border_1().border_color(th.resolved ? t.border : t.accent + "80").bg(t.surface).font_family(settings().ui_font_family ?? "system-ui")
+    return v_flex().id(`th-${key}`).mx(8).my(6).p(8).gap(6).rounded(7).border_1().border_color(th.resolved ? t.border : t.accent + "80").bg(t.surface).font_family(settings().ui_font ?? "system-ui")
       .on_click((_e, cx) => cx.stop_propagation())
       .children(th.comments.map((c, k) => v_flex().gap(2)
         .child(h_flex().gap(6).items_center().text_size(11)

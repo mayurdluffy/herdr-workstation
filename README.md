@@ -50,9 +50,17 @@ If an agent's terminal is gone, **Move to…** gives its comments to another age
 ### Panels
 
 - **Changes**: Source Control, as VS Code has it. The top has a commit message (`⌘Enter` commits), **Commit** (when there's nothing to commit it becomes **Sync Changes** or **Publish Branch**) with a drop-down (Amend, Commit & Push, Commit & Sync), the branch (click it to check out another) with ↓/↑ Sync, and **⋯**: View & Sort (list or tree; by name, path or status), Pull, Push, Clone, Checkout to, Fetch, and the Commit, Changes, Pull/Push, Branch, Remote, Stash and Tags submenus, plus **Show Git Output** (every command it ran, with its output). Below, **Staged Changes** (what the commit takes) and **Changes** (the rest; a partly staged file is in both, untracked files show `U`). Hover a file for **Open File** (in Files), **Discard Changes** (a new file is deleted after a second click), **Stage** (+) or **Unstage** (−); each list's header does it for all. A staged file's diff is what's staged; in a diff, **Stage hunk**, **Discard hunk** or **Unstage hunk**.
-- Diffs show the **Whole file** with its changes in place, as VS Code does (or only the hunks), wrap
-  long lines, mark the changed words in a changed line, show **Inline** or **Side by side**, and
-  **Show all** past 2,000 lines. The hunk actions still act on just that hunk.
+  During a merge, rebase, cherry-pick or revert, a banner offers **Abort** and **Continue**, and the files in
+  conflict are on top, under **Merge Changes**.
+- **Merge editor**, inside Changes: clicking a file under **Merge Changes** shows it in place of the diff,
+  as VS Code has it: **Incoming** and **Current** side by side and lined up, the words that differ from the
+  base marked, each conflict with Accept Incoming / Accept Both / Ignore on its side; the **Result** below,
+  each conflict showing what it takes (Current, Incoming, both, Edited, or nothing yet) with Accept, Both,
+  **Edit** and Reset, or **Edit result** for the whole file. ↑/↓ go to the next unresolved conflict;
+  Accept all Current / Incoming. **Complete Merge** writes the file and stages it (it asks first while
+  conflicts remain), then moves on to the next file in conflict; then **Continue** finishes the merge.
+  A binary file, or one deleted on one side, offers Keep Current, Keep Incoming or Delete. Key commands:
+  `ws-review:resolve|merge-next|merge-prev|merge-current|merge-incoming|merge-reset|merge-complete|continue|abort`.
 - **PRs**: pull requests (GitHub, through `gh`) and merge requests (GitLab, through `glab`), handled
   start to merge without a browser. The list shows this repository's, those **To review** (waiting on you,
   everywhere; the PRs button's badge counts them) or **Mine**, open or closed, with checks and review state.
