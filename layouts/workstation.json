@@ -213,7 +213,10 @@
               },
               "min": 120,
               "content": {
-                "mod": "usage-limits"
+                "mod": "usage-limits",
+                "props": {
+                  "showRemaining": true
+                }
               }
             }
           ]

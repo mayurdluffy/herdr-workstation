@@ -10,7 +10,7 @@
 
 import { View, div, svg, image } from "gpui-kit";
 import { v_flex, h_flex, ScrollHandle } from "gpui-base";
-import { spaces, machines, panes, agents, run, openOverlay, exec, hc, theme, shared, setShared, watchFolder, window, layout } from "herdr";
+import { spaces, machines, panes, agents, run, openOverlay, exec, hc, theme, shared, setShared, watchFolder, window, layout, pickFolder } from "herdr";
 // WS: the blob, a tab's title and icon, its state: shared with ws-picker.
 import { MARK, EMOJI, spaceAvatar, SHAPES, SHAPES_KEY, blob, leadPanes, tabTitle, duration, programIcon, statusMark } from "./space-look.js";
 
@@ -33,6 +33,20 @@ function toggleSidebar() {
   if (!narrow()) setShared("sidebar.width", width);
   setShared("sidebar.collapsed", !narrow());
   run("layout.resize", { id: "sidebar", px: narrow() ? (shared("sidebar.width") ?? 268) : window()?.platform === "macos" ? 76 : 44 });
+}
+
+// WS: New space asks for its folder first, in the system's folder picker, the way
+// Claude Code, Codex and T3 open a project; cancelling makes nothing. The picker
+// only sees this computer, so a space on another machine is made as before (in the
+// focused terminal's folder there, else its home). `machine`: a name, "" for this
+// computer, undefined for the focused space's machine.
+function newSpace(machine) {
+  const on = machine ?? spaces().find((s) => s.active)?.machine ?? "";
+  if (on) { run("space.new", { machine: on }); return; }
+  pickFolder({ prompt: "Open a folder as a new space" }).then(
+    (folder) => { if (folder) run("space.new", { folder, machine: "" }); },
+    () => run("space.new", { machine: "" }), // no picker: the old way, not nothing
+  );
 }
 
 // Where a space is now: its first terminal's live folder, else where it was made.
@@ -415,12 +429,12 @@ export default class Spaces extends View {
               .on_click((_e, cx) => { cx.stop_propagation(); this.reconnect(machine, cx); })
               .child(repair?.busy ? "Connecting…" : "Connect"))))
           .when(connected, el => el.child(div().id(`machine-add-${m ?? "local"}`).flex_none().px(4).rounded(4).hover(s => s.bg(t.hover).text_color(t.foreground))
-            .on_click((_e, cx) => { cx.stop_propagation(); run("space.new", { machine: m ?? "" }); }).child("+")))
+            .on_click((_e, cx) => { cx.stop_propagation(); newSpace(m ?? ""); }).child("+")))
           .child(div().size(6).rounded(3).flex_none().bg(connected ? t.ansi2 : t.dim))
           .child(svg(`mods/workspace-chrome/chevron-${folded ? "right" : "down"}.svg`).size(11).flex_none()));
       const empty = h_flex().id(`machine-new-${m ?? "local"}`).h(28).flex_none().px(collapsed ? 0 : 8).gap(7).items_center().rounded(7)
         .text_size(12).text_color(t.dim).hover(s => s.bg(t.hover).text_color(t.foreground))
-        .on_click(() => run("space.new", { machine: m ?? "" }))
+        .on_click(() => newSpace(m ?? ""))
         .when(collapsed, el => el.w(RAIL_CELL).rounded(6).justify_center().tooltip(`New space on ${m ?? "this computer"}`)
           .child(h_flex().size(18).rounded(5).border_1().border_color(t.dim).items_center().justify_center()
             .child(svg("mods/workspace-chrome/plus.svg").size(10))))
@@ -681,7 +695,7 @@ export default class Spaces extends View {
             .hover(s => s.bg(t.hover).text_color(t.foreground)).tooltip("Add machine")
             .on_click(() => run("mod.open", { name: "machine-add" })).child(svg("mods/workspace-chrome/server.svg").size(14))))
           .child(div().id("space-new").size(26).flex_none().flex().items_center().justify_center().rounded(6).hover(s => s.bg(t.hover).text_color(t.foreground))
-            .tooltip("New space").on_click(() => run("space.new")).child(svg("mods/workspace-chrome/plus.svg").size(14)))))
+            .tooltip("New space…").on_click(() => newSpace()).child(svg("mods/workspace-chrome/plus.svg").size(14)))))
       .child(v_flex().flex_1().min_h(0).px(collapsed ? 0 : 8).pb(14).overflow_y_scrollbar().mode("always").track_scroll(this.scroll)
         // A block above (another mod's) growing, or the window resizing, shrinks this list and can push the active space out.
         .on_size_change((_size, cx) => { if (this.activeAt >= 0) { this.scroll.scroll_to_item(this.activeAt); cx.notify(); } })
