@@ -7,6 +7,7 @@ export function promptTarget(focus, liveAgents) {
 
 export function promptArgs(address, text) {
   if (!text.trim()) return { error: "Write a prompt first." };
+  if (text.startsWith("!") && !text.slice(1).trim()) return { error: "Write a shell command after !." };
   // Keep pasted text from emitting terminal control sequences. LF and tab are
   // Markdown content, and CRLF is a normal line ending.
   if (/[\x00-\x08\x0b\x0c\x0d-\x1f\x7f-\x9f]/.test(text.replace(/\r\n/g, "\n"))) {

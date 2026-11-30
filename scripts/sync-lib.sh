@@ -24,4 +24,5 @@ copy seti-icons.js ws-files ws-search ws-quickopen
 copy file-icon.js ws-files ws-search ws-quickopen
 copy write-file.js ws-files ws-search
 copy matcher.js ws-files ws-search
+copy files.js ws-quickopen ws-prompt
 exit "$stale"

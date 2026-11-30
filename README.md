@@ -122,7 +122,7 @@ If an agent's terminal is gone, **Move to…** gives its comments to another age
 | `cmd-p` | Go to… (the sidebar's search too): spaces with their blobs, tabs by their agent's title and state |
 | `cmd-shift-k` / `ctrl-alt-k` | Workstation menu: review, last reply, docs, approve a plan, pull requests, graph, Markdown, comments, usage, notifications |
 | `cmd-shift-m` / `ctrl-alt-m` | Comment on the terminal selection |
-| `cmd-m` | Compose, preview, and send a Markdown prompt to the current chat |
+| `cmd-m` | Compose a Markdown prompt for the current chat. Use `@` for files, `/` for skills and commands, `$` for Codex skills, and `!` for shell mode. |
 | `cmd-y` / `ctrl-alt-h` | History: past Claude Code and Codex sessions, by space |
 | `cmd-shift-f` / `ctrl-alt-f` | Search in the folder (find and replace) |
 | `cmd-e` / `ctrl-alt-p` | Quick Open: go to a file by name (`name:120` for a line), recently opened first |
