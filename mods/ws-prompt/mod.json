@@ -1,0 +1,8 @@
+{
+  "place": "none",
+  "title": "Compose prompt",
+  "overlay": { "kind": "dialog", "width": 704, "modal": true },
+  "palette": [
+    { "title": "Compose Markdown prompt", "command": "mod.open", "args": { "name": "ws-prompt" }, "words": "write preview send message chat agent" }
+  ]
+}

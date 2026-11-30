@@ -122,6 +122,7 @@ If an agent's terminal is gone, **Move to…** gives its comments to another age
 | `cmd-p` | Go to… (the sidebar's search too): spaces with their blobs, tabs by their agent's title and state |
 | `cmd-shift-k` / `ctrl-alt-k` | Workstation menu: review, last reply, docs, approve a plan, pull requests, graph, Markdown, comments, usage, notifications |
 | `cmd-shift-m` / `ctrl-alt-m` | Comment on the terminal selection |
+| `cmd-m` | Compose, preview, and send a Markdown prompt to the current chat |
 | `cmd-y` / `ctrl-alt-h` | History: past Claude Code and Codex sessions, by space |
 | `cmd-shift-f` / `ctrl-alt-f` | Search in the folder (find and replace) |
 | `cmd-e` / `ctrl-alt-p` | Quick Open: go to a file by name (`name:120` for a line), recently opened first |
@@ -135,7 +136,7 @@ Everything goes into Herdr's home (`~/.config/herdr-app`, or `$HERDR_APP_HOME`):
 - `layouts/workstation.json`: Herdr's main layout plus the usage bar and the Markdown link handler.
 - `mods/ws-*`: this repo's mods. `ws-tabs`, `ws-files`, `ws-pane`, `ws-spaces`, `ws-picker` and `ws-chrome` are copies of Herdr's `tabs`, `files`, `pane`, `spaces`, `picker` and `workspace-chrome` with our additions marked `WS:`; they don't pick up Herdr's later changes to those mods by themselves. The installer warns when Herdr has changed one since (see Develop).
 - `mods/usage-limits`: third-party, pinned in [`vendor.lock`](vendor.lock).
-- `keys.json`: our keys are added only where the key is free; yours are never replaced. `cmd-p` moves to our Go to… only while it still opens Herdr's own picker, and goes back on uninstall.
+- `keys.json`: our keys are added where the key is free. The stock `cmd-p` picker and `cmd-m` minimize bindings become Go to… and Compose prompt. Custom bindings are preserved, and uninstall restores the stock bindings.
 
 A mod folder is only replaced when it carries our `.herdr-workstation` marker, so a mod of yours
 with the same name is left alone. Each mod passes `herdr-app check` before the install reports success.

@@ -10,12 +10,17 @@
         }
       },
       "cmd-shift-m": "mod.open:ws-comment",
+      "cmd-m": "mod.open:ws-prompt",
       "cmd-y": "mod.open:ws-history",
       "cmd-shift-f": "ws-tabs.search",
       "cmd-e": "mod.open:ws-quickopen"
     },
     "replace": {
       "global": {
+        "cmd-m": [
+          "window.minimize",
+          "mod.open:ws-prompt"
+        ],
         "cmd-p": [
           "mod.open:picker",
           "mod.open:ws-picker"
