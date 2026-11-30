@@ -19,5 +19,6 @@ export function promptArgs(address, text) {
     bytes += point < 0x80 ? 1 : point < 0x800 ? 2 : point < 0x10000 ? 3 : 4;
     if (bytes > 100000) return { error: "This prompt is over 100 KB. Split it into smaller messages." };
   }
-  return { args: ["send", "--if", "idle", "--", address, text] };
+  // The composer allows both idle and done. Core's exact idle filter rejects done.
+  return { args: ["send", "--", address, text] };
 }

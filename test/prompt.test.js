@@ -13,9 +13,9 @@ test("the composer targets the displayed chat in the current space and tab", () 
   assert.equal(promptTarget(focus, [elsewhere]), null);
 });
 
-test("the composer passes literal Markdown as one argument and requires an idle chat", () => {
+test("the composer passes literal Markdown without excluding chats that just finished", () => {
   const text = "--heading\n\n- Café\n\t- `$(date)`\n";
-  assert.deepEqual(promptArgs("remote/t2", text).args, ["send", "--if", "idle", "--", "remote/t2", text]);
+  assert.deepEqual(promptArgs("remote/t2", text).args, ["send", "--", "remote/t2", text]);
   assert.ok(promptArgs("t1", " \n").error);
   assert.ok(promptArgs("t1", "text\u001b[201~").error);
   assert.ok(promptArgs("t1", "字".repeat(40000)).error);
