@@ -18,6 +18,9 @@
           "mod.open:ws-picker"
         ]
       }
+    },
+    "layout:workstation": {
+      "cmd-n": "ws-spaces.new"
     }
   },
   "linux": {

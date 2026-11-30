@@ -76,7 +76,7 @@ If an agent's terminal is gone, **Move to…** gives its comments to another age
   and a branch and its remote twin on the same commit are one badge (`main ☁ origin`). It redraws when
   the repository's refs change.
 - **Files**: Herdr's Files, plus Comment, Markdown Preview, **Annotate** (plannotator) and **Open beside** (a live preview pane).
-- **Sidebar**: one list. Each space has its own little blob character in its color. Its chevron shows its tabs, each with its agent, how long since it changed, and its state (working, needs you, done, idle); click one to go there. A folded space still shows its most urgent state. There's no separate Agents list. The Spaces **+** opens the system's folder picker and makes the space in the folder you choose (a space on another machine starts as before). Add machine is the machine icon beside it.
+- **Sidebar**: one list. Each space has its own little blob character in its color. Its chevron shows its tabs, each with its agent, how long since it changed, and its state (working, needs you, done, idle); click one to go there. A folded space still shows its most urgent state. There's no separate Agents list. The Spaces **+** (and `cmd-n`) opens the system's folder picker and makes the space in the folder you choose (a space on another machine starts as before). Add machine is the machine icon beside it.
 - **Activity** (status bar): the Dock badge counts agents that need you or finished while you weren't
   looking; **Next** goes to the one that needs you most. While Herdr isn't in front, an agent that needs
   you or finishes posts a system notification; the bell turns those off (Herdr's own sounds and toasts

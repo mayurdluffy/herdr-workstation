@@ -10,7 +10,7 @@
 
 import { View, div, svg, image } from "gpui-kit";
 import { v_flex, h_flex, ScrollHandle } from "gpui-base";
-import { spaces, machines, panes, agents, run, openOverlay, exec, hc, theme, shared, setShared, watchFolder, window, layout, pickFolder } from "herdr";
+import { spaces, machines, panes, agents, run, openOverlay, exec, hc, theme, shared, setShared, watchFolder, window, layout, pickFolder, nextCommand, checking } from "herdr";
 // WS: the blob, a tab's title and icon, its state: shared with ws-picker.
 import { MARK, EMOJI, spaceAvatar, SHAPES, SHAPES_KEY, blob, leadPanes, tabTitle, duration, programIcon, statusMark } from "./space-look.js";
 
@@ -130,6 +130,16 @@ export default class Spaces extends View {
     cx.timer.every(15000, cx => this.refreshMachines(cx));
     // Refresh only when the refs could have changed (see `due`).
     cx.timer.every(250, (cx) => this.checkNew(cx));
+    // WS: key commands ("ws-spaces.new": cmd-n in the Workstation layout) make a space as the + does.
+    if (checking()) return;
+    cx.spawn(async (cx) => {
+      for (;;) {
+        const c = await nextCommand().catch(() => null);
+        // Never spin: an empty or failed wait (a reload can cause them) waits a moment before the next.
+        if (!c) { await cx.sleep(500); continue; }
+        if (c === "new") newSpace();
+      }
+    });
   }
 
   checkNew(cx) {
