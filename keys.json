@@ -10,7 +10,8 @@
         }
       },
       "cmd-shift-m": "mod.open:ws-comment",
-      "cmd-y": "mod.open:ws-history"
+      "cmd-y": "mod.open:ws-history",
+      "cmd-shift-f": "ws-tabs.search"
     },
     "replace": {
       "global": {
@@ -35,7 +36,8 @@
         }
       },
       "ctrl-alt-m": "mod.open:ws-comment",
-      "ctrl-alt-h": "mod.open:ws-history"
+      "ctrl-alt-h": "mod.open:ws-history",
+      "ctrl-alt-f": "ws-tabs.search"
     }
   }
 }

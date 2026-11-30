@@ -4,9 +4,11 @@
 // and saved (Save, cmd-s), and New File / New Folder create them. Marked "WS:" below.
 // A lazy file browser for the focused pane's folder, with bounded previews.
 import { View, div, svg } from "gpui-kit";
-import { v_flex, h_flex, Editor, EditorState, TextView, InputState, Input } from "gpui-base";
-import { spaces, panes, focused, exec, readTextFile, writeTextFile, watchFolder, theme, settings, window, agents, openOverlay, notify, run, shared } from "herdr";
-import SETI from "./seti/icons.js";
+import { v_flex, h_flex, Editor, EditorState, TextView, InputState, Input, v_virtual_list, VirtualListScrollHandle, Scrollbar } from "gpui-base";
+import { spaces, panes, focused, exec, readTextFile, watchFolder, theme, settings, window, agents, openOverlay, notify, run, shared } from "herdr";
+import { fileIcon } from "./file-icon.js";
+import { writeFile } from "./write-file.js";
+import { matcher, ranges } from "./matcher.js";
 
 // WS: the agent comments go to, and line numbers of an offset range in a text.
 function tabAgent() {
@@ -72,41 +74,7 @@ const PER_FOLDER = 500, TOTAL = 5000;
 const MAX_TEXT = 400000; // WS: longer files open truncated, and read-only
 const ICON = (name) => `mods/ws-files/icons/${name}.svg`;
 
-// WS: VS Code's default file icons (Seti), picked as VS Code does: by the whole name, then by
-// the extensions longest first ("d.ts" before "ts"), in the icon's color for a dark or light theme.
-// Folders have none there, only the chevron, and so none here.
-function fileIcon(fileName, t) {
-  const lower = fileName.toLowerCase();
-  let name = SETI.fileNames[lower];
-  for (let at = lower.indexOf("."); !name && at >= 0; at = lower.indexOf(".", at + 1)) name = SETI.fileExtensions[lower.slice(at + 1)];
-  const [icon, dark, light] = SETI.defs[name ?? SETI.file];
-  return svg(`mods/ws-files/seti/${icon}.svg`).size(18).flex_none().text_color(settings().dark === false ? light : dark);
-}
 
-// WS: writes text only if the file still holds `expected` (null: it must not exist yet).
-// Herdr's writeTextFile is this machine's; on another machine it goes through sh in chunks
-// (an argument is limited to 128 KiB), into the file itself so its mode stays.
-async function writeFile(path, text, expected, on) {
-  if (!on) return writeTextFile(path, text, expected);
-  if (await readTextFile(path, { on }) !== expected) throw new Error("stale");
-  const sh = async (script, args) => {
-    const r = await exec("sh", ["-c", script, "save", ...args], { on });
-    if (r.code !== 0) throw new Error(r.stderr.trim() || "Cannot write this file");
-  };
-  const tmp = `${path}.ws-save-${Date.now()}`;
-  try {
-    await sh(': > "$1"', [tmp]);
-    for (let i = 0; i < text.length;) {
-      let end = Math.min(text.length, i + 30000);
-      if (end < text.length && /[\uD800-\uDBFF]/.test(text[end - 1])) end--; // not between a surrogate pair
-      await sh('printf "%s" "$2" >> "$1"', [tmp, text.slice(i, end)]);
-      i = end;
-    }
-    await sh('cat "$1" > "$2"', [tmp, path]);
-  } finally {
-    await exec("rm", ["-f", tmp], { on }).catch(() => {});
-  }
-}
 
 // WS: a folder takes its most important change below it, as VS Code's explorer shows it:
 // a conflict, then a deletion, then an edit, then a new file.
@@ -157,6 +125,8 @@ async function directory(path, on) {
 export default class Files extends View {
   init(_props, cx) {
     this.saved = new Map();
+    this.hitScroll = VirtualListScrollHandle.new(); // WS: the highlights view
+    this.wrap = localStorage.getItem("wrap") !== "off"; // WS: long lines wrap (the panel is narrow)
     this.drafts = new Map(); this.target = ""; this.creating = null; // WS
     this.entries = new Map(); this.folders = new Set(); this.pending = new Set(); this.marks = {};
     this.refresh(cx);
@@ -307,11 +277,16 @@ export default class Files extends View {
     cx.notify();
   }
 
-  show(path, cx, focus = false) {
+  // line: select that line (1-based), as Search opens a result; find: Search's { query, opts },
+  // whose matches in the file the find bar steps through (the one on `line` selected).
+  show(path, cx, focus = false, line = 0, find = null) {
     this.stash(); // WS: unsaved edits wait for the file to be opened again
     this.code?.release(); this.code = null; this.file = path; this.fileError = null;
-    this.text = null; this.mdSelection = null; this.preview = isMarkdown(path); // WS
+    this.text = null; this.mdSelection = null; this.preview = isMarkdown(path) && !(line > 0); // WS: a line opens as code
     this.disk = null; this.fileKey = null; this.truncated = false; this.conflict = false; this.saving = false; // WS
+    this.hitTarget = null; // WS
+    // WS: from Search, the file opens as highlights (every match painted); Edit switches to the editor.
+    this.find = find?.query ? { query: find.query, re: matcher(find.query, find.opts ?? {}), list: [], at: -1, view: "hits", lines: [], byLine: new Map() } : null;
     if (!path || !cx) return;
     const context = this.context, root = this.root, on = this.on;
     cx.spawn(async cx => {
@@ -328,14 +303,149 @@ export default class Files extends View {
         this.text = draft ? draft.value : truncated ? text.slice(0, MAX_TEXT) : text;
         this.conflict = Boolean(draft) && draft.disk !== text;
         const t = theme(), ext = path.includes(".") ? path.split(".").pop() : "txt";
-        const code = this.code = EditorState.new({ language: LANG[ext] ?? ext, readonly: truncated,
+        const code = this.code = EditorState.new({ language: LANG[ext] ?? ext, readonly: truncated, soft_wrap: this.wrap,
           value: truncated ? this.text + "\n… (file truncated)" : this.text,
           syntax: { keyword: t.ansi5, string: t.ansi2, comment: t.dim, function: t.ansi4, type: t.ansi3, number: t.ansi1, constant: t.ansi6 } });
-        if (!truncated) code.on("change", (_e, cx) => { if (this.code === code) { this.text = code.value(); cx.notify(); } });
+        if (!truncated) code.on("change", (_e, cx) => { if (this.code === code) { this.text = code.value(); this.findAll(); cx.notify(); } });
+        this.findAll();
         if (focus) code.focus();
+        if (line > 0) {
+          // On Search's line: its first match there, selected (else the whole line).
+          const lineStart = this.text.split("\n", line - 1).reduce((n, l) => n + l.length + 1, 0);
+          const f = this.find, k = f ? f.list.findIndex(([s]) => s >= lineStart) : -1;
+          if (f && k >= 0 && lineOf(this.text, f.list[k][0]) === line) f.at = k;
+          if (f?.view === "hits") { this.centerHit(line - 1); cx.notify(); }
+          else {
+            cx.notify(); await cx.sleep(80);
+            if (this.code === code) await this.reveal(code, line, cx, f?.at >= 0 ? f.list[f.at] : null);
+          }
+        }
       } catch { if (this.file === path && this.current(context)) this.fileError = "Cannot preview this file (binary, too large, or unreadable)"; }
       finally { cx.notify(); }
     });
+  }
+
+  // WS: Search's line: selected, and scrolled to near the middle, as VS Code does. The editor has
+  // no call that scrolls, but typing scrolls to the cursor: a line a little further down is typed
+  // over with itself (the text doesn't change), and a frame later the line itself is selected.
+  // Runs once the editor is laid out.
+  async reveal(code, line, cx, range = null) {
+    const text = this.text, starts = [0];
+    for (let at = text.indexOf("\n"); at >= 0; at = text.indexOf("\n", at + 1)) starts.push(at + 1);
+    if (line > starts.length) return;
+    const end = (n) => (n < starts.length ? starts[n] - 1 : text.length); // before its newline
+    const below = Math.min(line + 12, starts.length);
+    code.focus();
+    code.set_selected_range({ start: starts[below - 1], end: end(below) });
+    if (end(below) > starts[below - 1]) code.replace(text.slice(starts[below - 1], end(below)));
+    else code.replace("");
+    cx.notify();
+    await cx.sleep(50);
+    if (this.code === code) code.set_selected_range(range ? { start: range[0], end: range[1] } : { start: starts[line - 1], end: end(line) });
+  }
+
+  // WS: the find bar's matches: where Search's query matches in the file (again after each edit).
+  findAll() {
+    const f = this.find;
+    if (!f || this.text === null) return;
+    f.list = ranges(this.text, f.re, 5000);
+    if (f.at >= f.list.length) f.at = f.list.length - 1;
+    // For the highlights view: the lines, and each line's matches (by index into the list).
+    f.lines = this.text.split("\n");
+    f.byLine = new Map();
+    f.layout = null;
+    let line = 0, lineStart = 0;
+    f.list.forEach(([s], k) => {
+      while (line < f.lines.length - 1 && s >= lineStart + f.lines[line].length + 1) { lineStart += f.lines[line].length + 1; line++; }
+      if (!f.byLine.has(line)) f.byLine.set(line, { start: lineStart, hits: [] });
+      f.byLine.get(line).hits.push(k);
+    });
+  }
+
+  // Highlights or the editor; the editor opens on the current match (or `line`).
+  setView(view, cx, line = 0) {
+    const f = this.find;
+    if (!f) return;
+    f.view = view;
+    if (view === "edit" && this.code) {
+      const range = f.at >= 0 ? f.list[f.at] : null, at = line || (range ? lineOf(this.text, range[0]) : 0);
+      const pick = range && lineOf(this.text, range[0]) === at ? range : null;
+      if (at) cx.spawn(async (cx) => { await cx.sleep(80); if (this.code) await this.reveal(this.code, at, cx, pick); });
+      else this.code.focus();
+    } else if (f.at >= 0) this.centerHit(lineOf(this.text, f.list[f.at][0]) - 1);
+    cx.notify();
+  }
+
+  // The highlights view's line to keep in the middle; asked again when the width (so the
+  // wrapped rows' heights) changes, which the first layout does.
+  centerHit(index) {
+    this.hitTarget = index;
+    this.hitScroll.scroll_to_item(index, "center");
+  }
+
+  // The highlights view: the file's lines with every match painted (the current one stronger),
+  // drawn only where visible. A click on a line opens the editor there.
+  hitsView(t, font) {
+    const f = this.find, size = font.font_size, lineH = Math.round(size * 1.6), digits = String(f.lines.length).length;
+    const weak = `${t.ansi3}55`, strong = `${t.ansi3}bb`, gutter = Math.round(digits * size * 0.62 + 18);
+    // Lines wrap between words, so each row's height is worked out ahead (the list draws only what
+    // shows): monospace columns that fit the width, and the same greedy wrap the row's flex does.
+    const cols = Math.max(12, Math.floor(((this.hitsW || 320) - gutter - 16) / (size * 0.62)));
+    if (f.layout?.cols !== cols) {
+      const tokens = [], heights = [];
+      for (let i = 0; i < f.lines.length; i++) {
+        const text = f.lines[i].replace(/\r$/, ""), on = f.byLine.get(i), pieces = [];
+        let at = 0;
+        for (const k of on?.hits ?? []) {
+          const s = f.list[k][0] - on.start, e = Math.min(f.list[k][1] - on.start, text.length);
+          if (s > at) pieces.push({ text: text.slice(at, s) });
+          if (e > s) pieces.push({ text: text.slice(s, e), k });
+          at = Math.max(at, e);
+        }
+        if (at < text.length) pieces.push({ text: text.slice(at) });
+        const row = [];
+        for (const p of pieces) for (const w of p.text.replace(/\t/g, "    ").match(/\s+|\S+/g) ?? []) {
+          for (let c = 0; c < w.length; c += cols) row.push({ text: w.slice(c, c + cols), k: p.k }); // a word longer than a row breaks
+        }
+        let lines = 1, x = 0;
+        for (const w of row) { if (x > 0 && x + w.text.length > cols) { lines++; x = 0; } x += w.text.length; }
+        tokens.push(row); heights.push(lines * lineH);
+      }
+      f.layout = { cols, tokens, heights };
+    }
+    const { tokens, heights } = f.layout;
+    const row = (i) => {
+      const on = f.byLine.has(i);
+      return h_flex().h(heights[i]).items_start().overflow_hidden().cursor_text().when(on, el => el.bg(t.hover))
+        .child(div().w(gutter).h(lineH).pr(12).flex_none().flex().items_center().justify_end().text_color(on ? t.foreground : t.dim).child(String(i + 1)))
+        .child(h_flex().flex_1().min_w(0).flex_wrap().children((tokens[i].length ? tokens[i] : [{ text: " " }]).map((w) => div().h(lineH).flex().items_center().flex_none()
+          .when(w.k !== undefined, el => el.bg(w.k === f.at ? strong : weak).text_color(t.foreground))
+          .child(w.text))));
+    };
+    return v_flex().id("wf-hits-box").flex_1().min_h(0).relative().font_family(font.font_family).text_size(size).text_color(t.muted)
+      .on_size_change((box, cx) => { const w = box.width / settings().zoom; if (Math.abs(w - (this.hitsW ?? 0)) > 2) {
+        this.hitsW = w;
+        if (this.hitTarget != null) this.hitScroll.scroll_to_item(this.hitTarget, "center");
+        cx.notify();
+      } })
+      .child(v_virtual_list("wf-hits", f.lines.length, heights, (i) => String(i), (range) => {
+        const out = [];
+        for (let i = range.start; i < range.end; i++) out.push(row(i));
+        return out;
+      }).track_scroll(this.hitScroll).flex_1().pl(4).pr(12).on_item_click((key, cx) => this.setView("edit", cx, Number(key) + 1)))
+      .child(Scrollbar.vertical("wf-hits").absolute().inset_0());
+  }
+
+
+  // The next (1) or previous (-1) match, selected and scrolled to; in the preview, marked.
+  goMatch(step, cx) {
+    const f = this.find, n = f?.list.length;
+    if (!n) return;
+    f.at = f.at < 0 ? (step > 0 ? 0 : n - 1) : (f.at + step + n) % n;
+    const range = f.list[f.at];
+    if (f.view === "hits") this.centerHit(lineOf(this.text, range[0]) - 1);
+    else if (this.code && !(this.preview && isMarkdown(this.file))) cx.spawn(async (cx) => this.reveal(this.code, lineOf(this.text, range[0]), cx, range));
+    cx.notify();
   }
 
   // WS: editing. A file is dirty while the editor's text differs from what was read from disk.
@@ -455,6 +565,26 @@ export default class Files extends View {
     });
   }
 
+  findBar(t) {
+    const f = this.find, n = f.list.length;
+    const step = (id, icon, tip, dir) => div().id(id).size(22).flex().flex_none().items_center().justify_center().rounded(5)
+      .text_color(n ? t.muted : t.dim).tooltip(tip)
+      .when(n > 0, el => el.cursor_pointer().hover(s => s.bg(t.hover).text_color(t.foreground)).on_click((_e, cx) => this.goMatch(dir, cx)))
+      .child(svg(`mods/ws-files/icons/${icon}.svg`).size(14));
+    return h_flex().h(32).flex_none().pl(12).pr(6).gap(6).items_center().border_b(1).border_color(t.border).text_size(12)
+      .child(svg("mods/workspace-chrome/search.svg").size(13).flex_none().text_color(t.dim))
+      .child(div().flex_1().min_w(0).truncate().text_color(t.foreground).child(`"${f.query}"`))
+      .child(div().flex_none().text_color(t.dim).child(!f.re ? "Can't match this pattern here" : !n ? "No matches" : f.at >= 0 ? `${f.at + 1} of ${n}${n >= 5000 ? "+" : ""}` : `${n} match${n === 1 ? "" : "es"}`))
+      .when(Boolean(f.re) && !(this.preview && isMarkdown(this.file)), el => el
+        .child(this.wsButton("wf-view-hits", "Highlights", (cx) => this.setView("hits", cx), t, f.view === "hits"))
+        .child(this.wsButton("wf-view-edit", "Edit", (cx) => this.setView("edit", cx), t, f.view === "edit")))
+      .child(step("wf-find-prev", "arrow-up", "Previous Match (⇧⌘G)", -1))
+      .child(step("wf-find-next", "arrow-down", "Next Match (⌘G)", 1))
+      .child(div().id("wf-find-close").size(22).flex().flex_none().items_center().justify_center().rounded(5).cursor_pointer().text_color(t.muted)
+        .tooltip("Close").hover(s => s.bg(t.hover).text_color(t.foreground)).on_click((_e, cx) => { this.find = null; cx.notify(); })
+        .child(svg("mods/ws-search/icons/clear.svg").size(13)));
+  }
+
   iconButton(id, icon, onClick, t) {
     return div().id(id).size(24).flex().flex_none().items_center().justify_center().rounded(6).cursor_pointer().text_color(t.muted)
       .hover((s) => s.bg(t.hover).text_color(t.foreground)).on_click((_e, cx) => onClick(cx)).child(svg(ICON(icon)).size(15));
@@ -465,7 +595,7 @@ export default class Files extends View {
     return h_flex().id("files-create").h(30).flex_none().px(8).gap(7).items_center().rounded(7).bg(t.selected)
       .on_key_down((e, cx) => { if (e.keystroke === "escape") { cx.stop_propagation(); this.cancelCreate(); cx.notify(); } })
       .child(div().w(18).flex_none().flex().justify_center().child(kind === "folder"
-        ? svg("mods/files/chevron-right.svg").size(12).text_color(t.dim) : fileIcon("", t)))
+        ? svg("mods/files/chevron-right.svg").size(12).text_color(t.dim) : fileIcon("")))
       .child(Input.new(input).flex_1().min_w(0).text_size(12.5).text_color(t.foreground))
       .child(div().flex_none().text_size(11).text_color(t.dim).child("↵ create · esc"));
   }
@@ -519,7 +649,7 @@ export default class Files extends View {
         .on_click((_e, cx) => { if (entry.dir) { this.target = path; this.toggle(path, cx); } else this.show(path, cx); })
         // WS: a folder's chevron, or a file's icon, in one column, as VS Code has them.
         .child(div().w(18).flex_none().flex().justify_center().child(entry.dir
-          ? svg(`mods/files/chevron-${open ? "down" : "right"}.svg`).size(12).text_color(t.dim) : fileIcon(entry.name, t)))
+          ? svg(`mods/files/chevron-${open ? "down" : "right"}.svg`).size(12).text_color(t.dim) : fileIcon(entry.name)))
         // WS: the name in its change's color; a file's letter, or a folder's dot, at the end.
         .child(div().flex_1().min_w(0).truncate().when(Boolean(mark), el => el.text_color(markColor(t, mark))).child(entry.name))
         .when(draft, el => el.child(div().size(7).flex_none().rounded(4).bg(t.foreground).opacity(0.8)))
@@ -530,7 +660,7 @@ export default class Files extends View {
     return out;
   }
 
-  // WS: Changes' Open File asks with "ws.files.open" { path (absolute), at }: open its folders, show it.
+  // WS: Changes' Open File and Search ask with "ws.files.open" { path (absolute), at, line? }: open its folders, show it.
   openAsked(cx) {
     const ask = /** @type {any} */ (shared("ws.files.open"));
     if (!ask?.at || ask.at === this.openedAt || Date.now() - ask.at > 10000 || !this.root) return;
@@ -538,8 +668,11 @@ export default class Files extends View {
     this.openedAt = ask.at;
     const rel = ask.path.slice(this.root.length + 1), parts = rel.split("/");
     cx.spawn(async (cx) => {
+      // Asked from render: a task runs at once until it waits, and nothing may notify during
+      // render (opening a folder does), so it waits first.
+      await cx.sleep(0);
       for (let k = 1; k < parts.length; k++) { const dir = parts.slice(0, k).join("/"); if (!this.folders.has(dir)) this.toggle(dir, cx); }
-      this.show(rel, cx);
+      this.show(rel, cx, false, Number(ask.line) || 0, ask.find ?? null);
       cx.notify();
     });
   }
@@ -557,8 +690,9 @@ export default class Files extends View {
         .child(div().flex_1().min_w(0).truncate().text_right().text_size(12).text_color(t.dim).child(this.file ? (this.dirty() ? `● ${this.file}` : this.file) : this.root?.split(/[\\/]/).pop() ?? ""))
         // WS: New File / New Folder, in the folder last clicked.
         .when(!this.file && Boolean(this.root), el => el.child(h_flex().flex_none().gap(0).items_center()
-          .child(this.iconButton("files-new-file", "new-file", (cx) => this.startCreate("file", cx), t))
-          .child(this.iconButton("files-new-folder", "new-folder", (cx) => this.startCreate("folder", cx), t)))))
+          .child(this.iconButton("files-new-file", "new-file", (cx) => this.startCreate("file", cx), t).tooltip("New File"))
+          .child(div().w(1).h(14).mx(3).flex_none().bg(t.border)) // a divider, as between two tools
+          .child(this.iconButton("files-new-folder", "new-folder", (cx) => this.startCreate("folder", cx), t).tooltip("New Folder")))))
       // WS: actions on the open file.
       .when(Boolean(this.file) && this.text !== null, el => el.child(h_flex().h(34).flex_none().px(10).gap(4).items_center().border_b(1).border_color(t.border)
         .when(isMarkdown(this.file), el => el
@@ -569,6 +703,10 @@ export default class Files extends View {
         .when(this.dirty() || this.saving, el => el
           .child(this.wsButton("wf-revert", "Revert", (cx) => this.revert(cx), t))
           .child(this.wsButton("wf-save", this.saving ? "Saving…" : "Save", (cx) => this.save(cx), t, true)))
+        .when(!(this.preview && isMarkdown(this.file)), el => el.child(this.wsButton("wf-wrap", "Wrap", (cx) => {
+          this.wrap = !this.wrap; localStorage.setItem("wrap", this.wrap ? "on" : "off");
+          this.code?.set_soft_wrap(this.wrap); cx.notify();
+        }, t, this.wrap)))
         .child(this.wsButton("wf-comment", "Comment", () => this.comment(), t))
         .when(isMarkdown(this.file), el => el
           .child(this.wsButton("wf-annotate", "Annotate", (cx) => this.annotate(cx), t))
@@ -578,6 +716,8 @@ export default class Files extends View {
         .child(div().flex_1().min_w(0).text_size(12).child("This file changed on disk since you opened it."))
         .child(this.wsButton("wf-overwrite", "Overwrite", (cx) => this.save(cx, true), t))
         .child(this.wsButton("wf-reload", "Reload from disk", (cx) => this.revert(cx), t))))
+      // WS: Search's query in this file: how many, which, and ↑ ↓ (cmd-g, cmd-shift-g) between them.
+      .when(Boolean(this.file && this.find && this.text !== null), el => el.child(this.findBar(t)))
       .when(!this.file, el => el.child(v_flex().id("files-tree").flex_1().min_h(0).overflow_y_scrollbar().p(6)
         .when(Boolean(this.creating), el => el.child(this.createRow(t)))
         .children(this.rows("", 0, [], t))
@@ -587,10 +727,17 @@ export default class Files extends View {
         ? (this.preview && isMarkdown(this.file) && this.text !== null
           // WS: rendered Markdown; select text, then Comment.
           ? div().id("wf-md").flex_1().min_h(0).overflow_y_scrollbar().px(18).py(12).text_size(13.5)
-            .child(TextView.markdown("wf-md-body", this.text).selectable(true).on_selection_change((sel, cx) => { this.mdSelection = sel; cx.notify(); }))
+            .child((this.find?.list ?? []).slice(0, 500).reduce((view, [s, e], k) => view.highlight_range(s, e, k === this.find.at ? `${t.ansi3}aa` : `${t.ansi3}55`),
+              TextView.markdown("wf-md-body", this.text).selectable(true).on_selection_change((sel, cx) => { this.mdSelection = sel; cx.notify(); })))
+          // WS: Search's highlights, until Edit.
+          : this.find?.view === "hits" && this.find.re ? this.hitsView(t, font)
           // WS: cmd-s saves.
           : v_flex().id("wf-editor").flex_1().min_h(0)
-            .on_key_down((e, cx) => { if (e.keystroke === "cmd-s") { cx.stop_propagation(); this.save(cx); } })
+            .on_key_down((e, cx) => {
+              if (e.keystroke === "cmd-s") { cx.stop_propagation(); this.save(cx); }
+              else if (this.find && (e.keystroke === "cmd-g" || e.keystroke === "f3")) { cx.stop_propagation(); this.goMatch(1, cx); }
+              else if (this.find && (e.keystroke === "cmd-shift-g" || e.keystroke === "shift-f3")) { cx.stop_propagation(); this.goMatch(-1, cx); }
+            })
             .child(Editor.new(this.code).font_family(font.font_family).text_size(font.font_size).flex_1().min_h(0)))
         : div().p(12).text_color(t.dim).child(this.fileError || "Loading file…")));
   }

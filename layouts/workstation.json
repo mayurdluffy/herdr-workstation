@@ -144,6 +144,13 @@
                       }
                     },
                     {
+                      "id": "ws-search",
+                      "type": "block",
+                      "content": {
+                        "mod": "ws-search"
+                      }
+                    },
+                    {
                       "id": "ws-review",
                       "type": "block",
                       "content": {

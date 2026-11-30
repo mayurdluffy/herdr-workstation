@@ -80,8 +80,19 @@ If an agent's terminal is gone, **Move to…** gives its comments to another age
   with unsaved edits keeps them (a dot in the tree) until you come back. If the file changed on disk
   meanwhile, it offers **Overwrite** or **Reload from disk**; without edits, it follows the disk.
   **New File** and **New Folder** (the header's icons) take a path, starting in the folder last clicked;
-  folders on the way are made too. Files over 400 KB open read-only.
+  folders on the way are made too. Files over 400 KB open read-only. Long lines wrap (the file's **Wrap**
+  turns it off and on, and is remembered).
   Files show VS Code's default icons (Seti, made by `scripts/vscode-icons.mjs`).
+- **Search** (`cmd-shift-f`, Linux `ctrl-alt-f`; it has no tab bar button, × closes it): find in the
+  focused pane's folder, as VS Code's Search does, as you type. **Aa** Match Case, **ab** Whole Word,
+  **.\*** Regular Expression; results by file, each match marked; click a line to open it in Files there,
+  centered. Files opens it as **Highlights**: the file with every match painted (the current one
+  stronger), ↑ ↓ through them, and the query with which match of how many. **Edit** (or a click on a line)
+  switches to the editor there, the match selected; ↑ ↓ (`cmd-g`, `cmd-shift-g`) still step through them.
+  Markdown's Preview paints them too. (Herdr's editor can't paint ranges, so Highlights is drawn apart,
+  without syntax colors; its lines always wrap.)
+  The chevron shows **Replace**: Replace All asks first, changes only the lines found (`$1` groups with
+  a regular expression) and won't write over a file that changed meanwhile. Uses ripgrep, else grep.
 - **Sidebar**: one list. Each space has its own little blob character in its color. Its chevron shows its tabs, each with its agent, how long since it changed, and its state (working, needs you, done, idle); click one to go there. A folded space still shows its most urgent state. There's no separate Agents list. The Spaces **+** (and `cmd-n`) opens the system's folder picker and makes the space in the folder you choose (a space on another machine starts as before). Add machine is the machine icon beside it.
 - **History**: the clock beside the sidebar's search (`cmd-y`). Every space's past Claude Code and Codex
   sessions (those that ran in its folder), grouped by space with the one you're in first, newest
@@ -102,6 +113,7 @@ If an agent's terminal is gone, **Move to…** gives its comments to another age
 | `cmd-shift-k` / `ctrl-alt-k` | Workstation menu: review, last reply, docs, approve a plan, pull requests, graph, Markdown, comments, usage, notifications |
 | `cmd-shift-m` / `ctrl-alt-m` | Comment on the terminal selection |
 | `cmd-y` / `ctrl-alt-h` | History: past Claude Code and Codex sessions, by space |
+| `cmd-shift-f` / `ctrl-alt-f` | Search in the folder (find and replace) |
 | `cmd-shift-g` / `ctrl-alt-g` | Git graph as a pane beside the focused one |
 | Ctrl/Cmd-click a `.md` path | Live Markdown preview beside that pane |
 

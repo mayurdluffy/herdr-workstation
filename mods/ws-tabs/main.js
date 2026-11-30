@@ -1,9 +1,9 @@
-// Workstation tab bar: Herdr's shipped `tabs` mod (Apache-2.0) plus the Graph
-// and Comments panel buttons; our Changes (ws-review, Source Control with Stage/Unstage), PRs (ws-prs)
+// Workstation tab bar: Herdr's shipped `tabs` mod (Apache-2.0) plus the Graph and Comments panel
+// buttons, and the "ws-tabs.search" key command (cmd-shift-f) that shows Search, which has no button; our Changes (ws-review, Source Control with Stage/Unstage), PRs (ws-prs)
 // replaces Herdr's own Changes panel. Only the marked parts differ.
 import { View, div, svg, image } from "gpui-kit";
 import { h_flex, ScrollHandle } from "gpui-base";
-import { spaces, panes, run, openOverlay, theme, window, shared, layout, settings } from "herdr";
+import { spaces, panes, run, openOverlay, theme, window, shared, setShared, layout, settings, nextCommand, checking } from "herdr";
 
 function find(node, id) {
   if (node?.id === id) return node;
@@ -16,7 +16,7 @@ function find(node, id) {
 
 // WS: our panels, always offered beside Herdr's own. Every panel opens at the width the
 // person last gave the panel: none of them resizes it.
-const WS_PANELS = ["ws-graph", "ws-review", "ws-prs", "ws-comments"];
+const WS_PANELS = ["ws-search", "ws-graph", "ws-review", "ws-prs", "ws-comments"];
 
 // Same as the agents mod: drops a status glyph, keeps a leading bracket or quote.
 const clean = (s) => (s ?? "").replace(/^[^\p{L}\p{N}\p{Ps}\p{Pi}]+/u, "").replace(/^\[ [!.] \] /, "").trim();
@@ -35,12 +35,25 @@ function label(tab, lead) {
 }
 
 export default class Tabs extends View {
-  init() {
+  init(_props, cx) {
     this.pressed = null;
     this.scroll = ScrollHandle.new();
     try { this.panels = JSON.parse(localStorage.getItem("panels") ?? "{}"); } catch { this.panels = {}; }
     if (!this.panels || typeof this.panels !== "object" || Array.isArray(this.panels)) this.panels = {};
     this.swipe = { acc: 0, steps: 0, at: 0, last: 0 };
+    // WS: key commands. The tab bar is always shown, so it hears them: "search" shows Search
+    // (it focuses its query when it sees ws.search.focus change).
+    if (checking()) return;
+    cx.spawn(async (cx) => {
+      for (;;) {
+        const c = await nextCommand().catch(() => null);
+        if (!c) { await cx.sleep(500); continue; } // never spin on a failed wait
+        if (c === "search") {
+          run("layout.select", { stack: "panel-body", child: "ws-search" }); run("layout.show", { id: "panel" });
+          setShared("ws.search.focus", Date.now());
+        }
+      }
+    });
   }
 
   // One tab per wheel notch. A touchpad or smooth-scrolling mouse sends many
