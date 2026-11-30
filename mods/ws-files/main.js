@@ -687,11 +687,10 @@ export default class Files extends View {
       .child(h_flex().h(42).flex_none().px(14).gap(8).items_center().border_b(1).border_color(t.border)
         .when(Boolean(this.file), el => el.child(div().id("files-back").w(20).cursor_pointer().text_color(t.muted).on_click((_e, cx) => { this.show(null); cx.notify(); }).child("←")))
         .child(div().font_semibold().child("Files"))
-        .child(div().flex_1().min_w(0).truncate().text_right().text_size(12).text_color(t.dim).child(this.file ? (this.dirty() ? `● ${this.file}` : this.file) : this.root?.split(/[\\/]/).pop() ?? ""))
+        .child(div().flex_1().min_w(0).truncate().text_right().text_size(12).text_color(t.dim).child(this.file ? (this.dirty() ? `● ${this.file}` : this.file) : "")) // WS: no folder name over the tree
         // WS: New File / New Folder, in the folder last clicked.
         .when(!this.file && Boolean(this.root), el => el.child(h_flex().flex_none().gap(0).items_center()
           .child(this.iconButton("files-new-file", "new-file", (cx) => this.startCreate("file", cx), t).tooltip("New File"))
-          .child(div().w(1).h(14).mx(3).flex_none().bg(t.border)) // a divider, as between two tools
           .child(this.iconButton("files-new-folder", "new-folder", (cx) => this.startCreate("folder", cx), t).tooltip("New Folder")))))
       // WS: actions on the open file.
       .when(Boolean(this.file) && this.text !== null, el => el.child(h_flex().h(34).flex_none().px(10).gap(4).items_center().border_b(1).border_color(t.border)
