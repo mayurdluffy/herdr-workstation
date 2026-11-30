@@ -9,6 +9,7 @@ import { spaces, panes, focused, exec, readTextFile, watchFolder, theme, setting
 import { fileIcon } from "./file-icon.js";
 import { writeFile } from "./write-file.js";
 import { matcher, ranges } from "./matcher.js";
+import { lineChanges } from "./git-changes.js";
 
 // WS: the agent comments go to, and line numbers of an offset range in a text.
 function tabAgent() {
@@ -96,6 +97,13 @@ const GIT_COLORS = {
   light: { A: "#007100", M: "#895503", D: "#AD0707", U: "#AD0707" },
 };
 const markColor = (_t, mark) => GIT_COLORS[settings().dark === false ? "light" : "dark"][mark] ?? GIT_COLORS.dark.M;
+
+const CHANGE_COLORS = {
+  dark: { added: "#50AD77", modified: "#579CE3", deleted: "#F07471" },
+  light: { added: "#25834D", modified: "#1766B0", deleted: "#BC3B3B" },
+};
+const CHANGE_MARKER_OPACITY = 0.65;
+const changeColors = () => CHANGE_COLORS[settings().dark === false ? "light" : "dark"];
 
 async function directory(path, on) {
   const windowsDirectory = async () => {
@@ -266,6 +274,7 @@ export default class Files extends View {
         if (context.dirtyAt <= covered) context.dirtyAt = 0;
         this.marks = marks; this.folderMarks = folderMarks(marks); this.error = null; // WS: folders too
         await this.syncOpen(context); // WS
+        if (this.current(context) && top?.code === 0) this.refreshChanges(cx);
       } catch (e) { if (this.current(context)) this.error = String(e); }
       finally {
         if (this.context === context) this.loading = false;
@@ -302,6 +311,7 @@ export default class Files extends View {
     this.code?.release(); this.code = null; this.file = path; this.fileError = null;
     this.text = null; this.mdSelection = null; this.preview = isMarkdown(path) && !(line > 0); // WS: a line opens as code
     this.disk = null; this.fileKey = null; this.truncated = false; this.conflict = false; this.saving = false; // WS
+    this.gitBase = null; this.changes = []; this.changesText = null;
     this.hitTarget = null; // WS
     // WS: from Search, the file opens as highlights (every match painted); Edit switches to the editor.
     this.find = find?.query ? this.makeFind(find.query, find.opts ?? {}, "hits") : null;
@@ -328,7 +338,16 @@ export default class Files extends View {
         const code = this.code = EditorState.new({ language: LANG[ext] ?? ext, readonly: truncated, soft_wrap: this.wrap,
           value: truncated ? this.text + "\n… (file truncated)" : this.text,
           syntax: { keyword: t.ansi5, string: t.ansi2, comment: t.dim, function: t.ansi4, type: t.ansi3, number: t.ansi1, constant: t.ansi6 } });
-        if (!truncated) code.on("change", (_e, cx) => { if (this.code === code) { this.text = code.value(); this.findAll(); cx.notify(); } });
+        if (!truncated) {
+          code.on("change", (_e, cx) => {
+            if (this.code !== code) return;
+            this.text = code.value();
+            this.findAll();
+            this.scheduleChanges(cx);
+            cx.notify();
+          });
+          this.refreshChanges(cx);
+        }
         this.findAll();
         if (focus) code.focus();
         if (line > 0) {
@@ -347,6 +366,102 @@ export default class Files extends View {
     });
   }
 
+  refreshChanges(cx) {
+    const { code, context, file, root, on } = this;
+    if (!code || this.truncated) return;
+    const request = this.baseRequest = {};
+    const options = { cwd: root, on, timeout: 5000 };
+    cx.spawn(async cx => {
+      let base = null;
+      try {
+        const result = await exec("git", ["cat-file", "blob", `HEAD:./${file}`], options);
+        if (result.code === 0) {
+          if (result.stdout.length <= MAX_TEXT && !result.stdout.includes("\0")) base = result.stdout;
+        } else if (request === this.baseRequest && this.code === code && this.current(context)) {
+          // A new tracked or untracked file starts from an empty blob. Ignore excluded files.
+          const listed = await exec("git", ["--literal-pathspecs", "ls-files", "-z", "--cached", "--others", "--exclude-standard", "--", file], options);
+          if (listed.code === 0 && listed.stdout.split("\0").includes(file)) base = "";
+        }
+      } catch { /* Git is optional in the Files panel. */ }
+      if (request !== this.baseRequest || this.code !== code || !this.current(context)) return;
+      if (base === this.gitBase && this.changesText === this.text) return;
+      this.gitBase = base;
+      this.updateChanges();
+      cx.notify();
+    });
+  }
+
+  scheduleChanges(cx) {
+    if (this.gitBase === null || this.changesText === this.text) return;
+    const code = this.code, text = this.text;
+    cx.timer.after(160, cx => {
+      if (this.code !== code || this.text !== text || this.changesText === text) return;
+      this.updateChanges();
+      cx.notify();
+    });
+  }
+
+  updateChanges() {
+    const { gitBase, text } = this;
+    this.changesText = text;
+    this.changes = gitBase === null || text.length > MAX_TEXT ? [] : lineChanges(gitBase, text);
+    this.changeLineCount = this.changes.length ? lineOf(text, text.length) : 0;
+  }
+
+  changeRail(t) {
+    // Scale by source line, independent of the editor's wrap and fold state.
+    const height = this.changeRailHeight || 300;
+    const slots = Math.max(1, Math.floor(height / 4));
+    const colors = changeColors(), bins = new Map();
+    for (const change of this.changes) {
+      const from = Math.floor(change.start * slots / this.changeLineCount);
+      const to = change.kind === "deleted" ? from : Math.ceil((change.start + change.count) * slots / this.changeLineCount) - 1;
+      for (let slot = from; slot <= to; slot++) {
+        if (change.kind === "deleted" || !bins.has(slot)) bins.set(slot, change);
+      }
+    }
+    const runs = [];
+    for (const [slot, change] of [...bins].sort(([a], [b]) => a - b)) {
+      const last = runs.at(-1);
+      if (last?.change === change && last.end === slot) last.end++;
+      else runs.push({ start: slot, end: slot + 1, change });
+    }
+    return div().id("wf-change-rail").relative().w(13).h_full().flex_none().bg(t.background)
+      .border_l(1).border_color(t.border)
+      .on_size_change(({ height }, cx) => {
+        const logical = height / (settings().zoom || 1);
+        if (Math.abs(logical - (this.changeRailHeight || 0)) < 1) return;
+        this.changeRailHeight = logical;
+        cx.notify();
+      })
+      .children(runs.map(({ start, end, change }) => {
+        const line = change.start + 1, { kind, count } = change;
+        const label = `${count} ${kind} ${count === 1 ? "line" : "lines"} · Line ${line}`;
+        const marker = div().id(`wf-change-${start}`).absolute().top(`${100 * start / slots}%`)
+          .h(`${100 * (end - start) / slots}%`).w_full().cursor_pointer().tooltip(label)
+          .accessibility_label(label)
+          .on_click((_e, cx) => {
+            if (this.changesText !== this.text) return;
+            const code = this.code;
+            cx.spawn(async cx => { if (this.code === code) await this.reveal(code, line, cx); });
+          });
+        return marker.child(div().absolute().left(2).top(0).w(kind === "deleted" ? 8 : 4)
+          .h(kind === "deleted" ? 3 : "100%").bg(colors[kind]).opacity(CHANGE_MARKER_OPACITY));
+      }));
+  }
+
+  changeAt(row) {
+    if (this.changesText !== this.text) return null;
+    let lo = 0, hi = this.changes.length;
+    while (lo < hi) {
+      const mid = (lo + hi) >>> 1;
+      if (this.changes[mid].start <= row) lo = mid + 1;
+      else hi = mid;
+    }
+    const change = this.changes[lo - 1];
+    return change && row - change.start < (change.kind === "deleted" ? 1 : change.count) ? change.kind : null;
+  }
+
   // WS: Search's line: selected, and scrolled to near the middle, as VS Code does. The editor has
   // no call that scrolls, but typing scrolls to the cursor: a line a little further down is typed
   // over with itself (the text doesn't change), and a frame later the line itself is selected.
@@ -363,7 +478,7 @@ export default class Files extends View {
     else code.replace("");
     cx.notify();
     await cx.sleep(50);
-    if (this.code === code) code.set_selected_range(range ? { start: range[0], end: range[1] } : { start: starts[line - 1], end: end(line) });
+    if (this.code === code && this.text === text) code.set_selected_range(range ? { start: range[0], end: range[1] } : { start: starts[line - 1], end: end(line) });
   }
 
   // WS: the find bar's matches: where Search's query matches in the file (again after each edit).
@@ -447,10 +562,15 @@ export default class Files extends View {
       f.layout = { cols, tokens, heights, tops, lineH, gutter };
     }
     const { tokens, heights } = f.layout;
+    const colors = changeColors();
     const row = (i) => {
-      const on = f.byLine.has(i);
+      const on = f.byLine.has(i), change = this.changeAt(i);
       return h_flex().h(heights[i]).items_start().overflow_hidden().cursor_text().when(on, el => el.bg(t.hover))
-        .child(div().w(gutter).h(lineH).pr(12).flex_none().flex().items_center().justify_end().text_color(on ? t.foreground : t.dim).child(String(i + 1)))
+        .child(div().w(gutter).h(lineH).pr(12).flex_none().flex().items_center().justify_end().relative()
+          .when(Boolean(change), el => el.child(div().absolute().right(3).top(0)
+            .w(change === "deleted" ? 7 : 3).h(change === "deleted" ? 3 : lineH)
+            .bg(colors[change]).opacity(CHANGE_MARKER_OPACITY)))
+          .text_color(on ? t.foreground : t.dim).child(String(i + 1)))
         .child(h_flex().flex_1().min_w(0).flex_wrap().children((tokens[i].length ? tokens[i] : [{ text: " " }]).map((w) => div().h(lineH).flex().items_center().flex_none()
           .when(w.k !== undefined, el => el.bg(w.k === f.at ? strong : weak).text_color(t.foreground))
           .child(w.text))));
@@ -569,6 +689,7 @@ export default class Files extends View {
       if (text === null || text.includes("\0") || text.length > MAX_TEXT) { this.drafts.delete(this.fileKey); this.show(file, cx); return; }
       this.disk = text; this.text = text; this.conflict = false; this.drafts.delete(this.fileKey);
       code.set_value(text);
+      this.updateChanges();
       cx.notify();
     });
   }
@@ -582,6 +703,7 @@ export default class Files extends View {
     if (typeof text !== "string" || text === this.disk || text.includes("\0") || text.length > MAX_TEXT) return;
     this.disk = text; this.text = text;
     code.set_value(text);
+    this.updateChanges();
   }
 
   // WS: New File / New Folder: a path from the root, starting in the folder last clicked;
@@ -981,7 +1103,9 @@ export default class Files extends View {
               else if (this.find && (e.keystroke === "cmd-g" || e.keystroke === "f3")) { cx.stop_propagation(); this.goMatch(1, cx); }
               else if (this.find && (e.keystroke === "cmd-shift-g" || e.keystroke === "shift-f3")) { cx.stop_propagation(); this.goMatch(-1, cx); }
             })
-            .child(Editor.new(this.code).font_family(font.font_family).text_size(font.font_size).flex_1().min_h(0)))
+            .child(h_flex().flex_1().min_h(0)
+              .child(Editor.new(this.code).font_family(font.font_family).text_size(font.font_size).flex_1().h_full().min_w(0).min_h(0))
+              .when(this.changes.length > 0, el => el.child(this.changeRail(t)))))
         : div().p(12).text_color(t.dim).child(this.fileError || "Loading file…")));
   }
 }
