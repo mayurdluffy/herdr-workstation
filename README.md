@@ -131,6 +131,8 @@ If an agent's terminal is gone, **Move to…** gives its comments to another age
 
 ## How it installs
 
+Choose **workstation-terracotta** in Herdr’s theme picker for a neutral charcoal palette with orange accents.
+
 Everything goes into Herdr's home (`~/.config/herdr-app`, or `$HERDR_APP_HOME`):
 
 - `layouts/workstation.json`: Herdr's main layout plus the usage bar and the Markdown link handler.

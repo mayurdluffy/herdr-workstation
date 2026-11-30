@@ -111,6 +111,15 @@ for f in workstation.json workstation.svg; do
   cp "$SRC/layouts/$f" "$dst"
   record "layouts/$f"
 done
+theme_path="themes/workstation-terracotta.json"
+mkdir -p "$APP_HOME/themes"
+if [ ! -e "$APP_HOME/$theme_path" ] || cmp -s "$SRC/$theme_path" "$APP_HOME/$theme_path"; then
+  cp "$SRC/$theme_path" "$APP_HOME/$theme_path"
+  record "$theme_path"
+else
+  if grep -Fxq "$theme_path" "$MANIFEST" 2>/dev/null; then record "$theme_path"; fi
+  warn "$theme_path already exists with different colors and was kept"
+fi
 for dir in "$SRC"/mods/*/; do install_mod "$dir" "$(basename "$dir")"; done
 # Our mods this version no longer has (only folders carrying our marker).
 if [ -f "$MANIFEST" ]; then

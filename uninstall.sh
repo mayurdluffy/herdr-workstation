@@ -18,7 +18,7 @@ fi
 while read -r entry; do
   case "$entry" in
     mods/*) [ -e "$APP_HOME/$entry/.herdr-workstation" ] && rm -rf "${APP_HOME:?}/$entry" && echo "removed $entry" ;;
-    layouts/*) rm -f "$APP_HOME/$entry" && echo "removed $entry" ;;
+    layouts/*|themes/workstation-terracotta.json) rm -f "$APP_HOME/$entry" && echo "removed $entry" ;;
   esac
 done < "$MANIFEST"
 
