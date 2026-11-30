@@ -76,6 +76,12 @@ If an agent's terminal is gone, **Move to…** gives its comments to another age
   and a branch and its remote twin on the same commit are one badge (`main ☁ origin`). It redraws when
   the repository's refs change.
 - **Files**: Herdr's Files, plus Comment, Markdown Preview, **Annotate** (plannotator) and **Open beside** (a live preview pane).
+  An open file is editable: **Save** (or `cmd-s`) writes it, **Revert** throws the edits away; a file left
+  with unsaved edits keeps them (a dot in the tree) until you come back. If the file changed on disk
+  meanwhile, it offers **Overwrite** or **Reload from disk**; without edits, it follows the disk.
+  **New File** and **New Folder** (the header's icons) take a path, starting in the folder last clicked;
+  folders on the way are made too. Files over 400 KB open read-only.
+  Files show VS Code's default icons (Seti, made by `scripts/vscode-icons.mjs`).
 - **Sidebar**: one list. Each space has its own little blob character in its color. Its chevron shows its tabs, each with its agent, how long since it changed, and its state (working, needs you, done, idle); click one to go there. A folded space still shows its most urgent state. There's no separate Agents list. The Spaces **+** (and `cmd-n`) opens the system's folder picker and makes the space in the folder you choose (a space on another machine starts as before). Add machine is the machine icon beside it.
 - **History**: the clock beside the sidebar's search (`cmd-y`). Every space's past Claude Code and Codex
   sessions (those that ran in its folder), grouped by space with the one you're in first, newest
