@@ -9,7 +9,7 @@ import { spaceFace, duration } from "./space-look.js";
 import { loadSessions, spaceFolders, spaceHistory, resumeArgv } from "./sessions.js";
 
 const AGENT = {
-  claude: { name: "Claude Code", icon: "icons/claude.svg", tint: true },
+  claude: { name: "Claude Code", icon: "icons/claude.svg", tint: "#D97757" },
   codex: { name: "Codex", icon: "icons/codex.svg", tint: false },
 };
 
@@ -94,7 +94,7 @@ export default class History extends View {
       }
       const { s } = r;
       const a = AGENT[s.agent];
-      const pic = a.tint ? svg(a.icon).size(14).flex_none().text_color(t.muted) : image(a.icon).w(14).h(14).flex_none();
+      const pic = a.tint ? svg(a.icon).size(14).flex_none().text_color(a.tint) : image(a.icon).w(14).h(14).flex_none();
       return h_flex().id(`hs-${s.agent}-${s.id}`).mx(4).px(10).h(32).flex_none().rounded(7).gap(10).items_center()
         .when(!s.live, (el) => el.cursor_pointer().hover((x) => x.bg(t.hover)).on_click(() => this.go(r)))
         .when(r === sel, (el) => el.bg(t.hover))
