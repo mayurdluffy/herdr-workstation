@@ -77,6 +77,11 @@ If an agent's terminal is gone, **Move to…** gives its comments to another age
   the repository's refs change.
 - **Files**: Herdr's Files, plus Comment, Markdown Preview, **Annotate** (plannotator) and **Open beside** (a live preview pane).
 - **Sidebar**: one list. Each space has its own little blob character in its color. Its chevron shows its tabs, each with its agent, how long since it changed, and its state (working, needs you, done, idle); click one to go there. A folded space still shows its most urgent state. There's no separate Agents list. The Spaces **+** (and `cmd-n`) opens the system's folder picker and makes the space in the folder you choose (a space on another machine starts as before). Add machine is the machine icon beside it.
+- **History**: the clock beside the sidebar's search (`cmd-y`). Every space's past Claude Code and Codex
+  sessions (those that ran in its folder), grouped by space with the one you're in first, newest
+  first, up to 30 each: the title the agent or you gave it, else its first prompt. Type to filter;
+  click one (or ↑/↓ and Enter) to resume it in a new tab in its space (`claude --resume` / `codex
+  resume`). A Claude Code session that's running now says **running** and isn't opened twice.
 - **Activity** (status bar): the Dock badge counts agents that need you or finished while you weren't
   looking; **Next** goes to the one that needs you most. While Herdr isn't in front, an agent that needs
   you or finishes posts a system notification; the bell turns those off (Herdr's own sounds and toasts
@@ -90,6 +95,7 @@ If an agent's terminal is gone, **Move to…** gives its comments to another age
 | `cmd-p` | Go to… (the sidebar's search too): spaces with their blobs, tabs by their agent's title and state |
 | `cmd-shift-k` / `ctrl-alt-k` | Workstation menu: review, last reply, docs, approve a plan, pull requests, graph, Markdown, comments, usage, notifications |
 | `cmd-shift-m` / `ctrl-alt-m` | Comment on the terminal selection |
+| `cmd-y` / `ctrl-alt-h` | History: past Claude Code and Codex sessions, by space |
 | `cmd-shift-g` / `ctrl-alt-g` | Git graph as a pane beside the focused one |
 | Ctrl/Cmd-click a `.md` path | Live Markdown preview beside that pane |
 

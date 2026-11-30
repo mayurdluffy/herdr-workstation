@@ -9,7 +9,8 @@
           "mod": "ws-git-graph"
         }
       },
-      "cmd-shift-m": "mod.open:ws-comment"
+      "cmd-shift-m": "mod.open:ws-comment",
+      "cmd-y": "mod.open:ws-history"
     },
     "replace": {
       "global": {
@@ -33,7 +34,8 @@
           "mod": "ws-git-graph"
         }
       },
-      "ctrl-alt-m": "mod.open:ws-comment"
+      "ctrl-alt-m": "mod.open:ws-comment",
+      "ctrl-alt-h": "mod.open:ws-history"
     }
   }
 }

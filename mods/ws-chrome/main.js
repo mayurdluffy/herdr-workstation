@@ -1,5 +1,6 @@
 // Workstation sidebar header and footer: Herdr's shipped `workspace-chrome` (Apache-2.0). Only
-// the parts marked WS: differ: search opens ws-picker (Go to… with the spaces' blobs); Add
+// the parts marked WS: differ: search opens ws-picker (Go to… with the spaces' blobs); the clock
+// beside it opens ws-history (past Claude Code and Codex sessions, by space); Add
 // machine moved to the Spaces list (ws-spaces), which on the narrow rail also has the » that
 // unfolds it (the Agents list, which had it, is gone).
 import { View, div, image, svg } from "gpui-kit";
@@ -53,6 +54,7 @@ export default class WorkspaceChrome extends View {
       .when(window()?.platform === "macos" && !window()?.fullscreen && !collapsed, el => el.pl(76))
       .when(!collapsed, el => el.child(h_flex().flex_1().gap(8).items_center().child(image("frame/welcome/herdr.png").size(20).rounded(5)).child(div().font_semibold().text_color(t.foreground).child("Herdr"))))
       .when(!collapsed, el => el.child(this.button("search", svg("mods/workspace-chrome/search.svg").size(15), () => run("mod.open", { name: "ws-picker" }))))
+      .when(!collapsed, el => el.child(this.button("history", svg("mods/workspace-chrome/clock.svg").size(15), () => run("mod.open", { name: "ws-history" })).tooltip(window()?.platform === "macos" ? "History (⌘Y)" : "History (Ctrl+Alt+H)")))
       // On the macOS rail the traffic lights fill the row; the agents list's » unfolds it.
       .when(!(collapsed && window()?.platform === "macos"), el => el.child(this.button("sidebar-toggle", svg("mods/workspace-chrome/sidebar.svg").size(15), toggleSidebar)));
   }
