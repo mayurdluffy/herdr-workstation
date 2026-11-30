@@ -11,7 +11,8 @@
       },
       "cmd-shift-m": "mod.open:ws-comment",
       "cmd-y": "mod.open:ws-history",
-      "cmd-shift-f": "ws-tabs.search"
+      "cmd-shift-f": "ws-tabs.search",
+      "cmd-e": "mod.open:ws-quickopen"
     },
     "replace": {
       "global": {
@@ -37,7 +38,8 @@
       },
       "ctrl-alt-m": "mod.open:ws-comment",
       "ctrl-alt-h": "mod.open:ws-history",
-      "ctrl-alt-f": "ws-tabs.search"
+      "ctrl-alt-f": "ws-tabs.search",
+      "ctrl-alt-p": "mod.open:ws-quickopen"
     }
   }
 }

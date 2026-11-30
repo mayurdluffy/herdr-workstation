@@ -20,8 +20,8 @@ copy space-look.js ws-spaces ws-picker ws-history
 copy diff-words.js ws-review ws-git-graph ws-prs
 copy merge.js ws-review
 copy merge-editor.js ws-review
-copy seti-icons.js ws-files ws-search
-copy file-icon.js ws-files ws-search
+copy seti-icons.js ws-files ws-search ws-quickopen
+copy file-icon.js ws-files ws-search ws-quickopen
 copy write-file.js ws-files ws-search
 copy matcher.js ws-files ws-search
 exit "$stale"

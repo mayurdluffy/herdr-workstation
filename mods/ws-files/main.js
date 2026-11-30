@@ -5,7 +5,7 @@
 // A lazy file browser for the focused pane's folder, with bounded previews.
 import { View, div, svg } from "gpui-kit";
 import { v_flex, h_flex, Editor, EditorState, TextView, InputState, Input, v_virtual_list, VirtualListScrollHandle, Scrollbar } from "gpui-base";
-import { spaces, panes, focused, exec, readTextFile, watchFolder, theme, settings, window, agents, openOverlay, notify, run, shared } from "herdr";
+import { spaces, panes, focused, exec, readTextFile, watchFolder, theme, settings, window, agents, openOverlay, notify, run, shared, setShared } from "herdr";
 import { fileIcon } from "./file-icon.js";
 import { writeFile } from "./write-file.js";
 import { matcher, ranges } from "./matcher.js";
@@ -126,6 +126,24 @@ export default class Files extends View {
   init(_props, cx) {
     this.saved = new Map();
     this.hitScroll = VirtualListScrollHandle.new(); // WS: the highlights view
+    // WS: the find bar's inputs (cmd-f; cmd-alt-f with Replace; cmd-shift-l changes all occurrences).
+    this.findQ = InputState.new({ placeholder: "Find" });
+    this.findR = InputState.new({ placeholder: "Replace" });
+    this.findQ.on("change", (_e, cx) => { if (!this.syncing && this.find && this.findQ.value() !== this.find.query) this.setQuery(this.findQ.value(), cx); });
+    // Enter: into the editor, the cursor at the end of the current match (⇧Enter: the previous one).
+    this.findQ.on("submit", (e, cx) => { if (e.shift) this.goMatch(-1, cx, false); else this.closeFind(cx, true); });
+    this.findR.on("change", (_e, cx) => { if (!this.syncing && this.find?.live && this.findR.value() !== this.find.query) this.applyLive(cx); });
+    this.findR.on("submit", (_e, cx) => { if (this.find?.live) this.closeFind(cx); else this.replaceOne(cx); });
+    // The editor has a cmd-f of its own (a search with no box), and its keys come before a
+    // key_down handler around it. Bindings in its own context, made after its, win instead.
+    // Bound once per app run (the keymap is the app's); the name changes when the list does.
+    if (!globalThis.__wsFilesKeys4) {
+      const keys = [["cmd-f", "ws_files::Find"], ["cmd-alt-f", "ws_files::Replace"], ["cmd-shift-l", "ws_files::ChangeAll"],
+        ["cmd-g", "ws_files::NextMatch"], ["cmd-shift-g", "ws_files::PrevMatch"], ["cmd-s", "ws_files::Save"]];
+      const bind = (context) => cx.bind_keys(keys.map(([keystroke, action]) => ({ keystroke, action, context })));
+      try { bind("WsFilesCode > Input"); } catch { try { bind("WsFilesCode"); } catch {} }
+      globalThis.__wsFilesKeys4 = true;
+    }
     this.wrap = localStorage.getItem("wrap") !== "off"; // WS: long lines wrap (the panel is narrow)
     this.drafts = new Map(); this.target = ""; this.creating = null; // WS
     this.entries = new Map(); this.folders = new Set(); this.pending = new Set(); this.marks = {};
@@ -286,7 +304,7 @@ export default class Files extends View {
     this.disk = null; this.fileKey = null; this.truncated = false; this.conflict = false; this.saving = false; // WS
     this.hitTarget = null; // WS
     // WS: from Search, the file opens as highlights (every match painted); Edit switches to the editor.
-    this.find = find?.query ? { query: find.query, re: matcher(find.query, find.opts ?? {}), list: [], at: -1, view: "hits", lines: [], byLine: new Map() } : null;
+    this.find = find?.query ? this.makeFind(find.query, find.opts ?? {}, "hits") : null;
     if (!path || !cx) return;
     const context = this.context, root = this.root, on = this.on;
     cx.spawn(async cx => {
@@ -299,6 +317,10 @@ export default class Files extends View {
         const fileKey = this.draftKey(path), truncated = text.length > MAX_TEXT;
         const draft = truncated ? null : this.drafts.get(fileKey);
         this.fileKey = fileKey; this.truncated = truncated;
+        // WS: Quick Open (cmd-e) lists these first: the 30 last opened, newest first.
+        const recent = shared("ws.files.recent");
+        setShared("ws.files.recent", [{ path: `${root}/${path}`, on }, ...(Array.isArray(recent) ? recent : [])
+          .filter((r) => r.path !== `${root}/${path}` || r.on !== on)].slice(0, 30));
         this.disk = draft ? draft.disk : text;
         this.text = draft ? draft.value : truncated ? text.slice(0, MAX_TEXT) : text;
         this.conflict = Boolean(draft) && draft.disk !== text;
@@ -329,13 +351,13 @@ export default class Files extends View {
   // no call that scrolls, but typing scrolls to the cursor: a line a little further down is typed
   // over with itself (the text doesn't change), and a frame later the line itself is selected.
   // Runs once the editor is laid out.
-  async reveal(code, line, cx, range = null) {
+  async reveal(code, line, cx, range = null, focus = true) {
     const text = this.text, starts = [0];
     for (let at = text.indexOf("\n"); at >= 0; at = text.indexOf("\n", at + 1)) starts.push(at + 1);
     if (line > starts.length) return;
     const end = (n) => (n < starts.length ? starts[n] - 1 : text.length); // before its newline
     const below = Math.min(line + 12, starts.length);
-    code.focus();
+    if (focus) code.focus();
     code.set_selected_range({ start: starts[below - 1], end: end(below) });
     if (end(below) > starts[below - 1]) code.replace(text.slice(starts[below - 1], end(below)));
     else code.replace("");
@@ -387,31 +409,42 @@ export default class Files extends View {
   // drawn only where visible. A click on a line opens the editor there.
   hitsView(t, font) {
     const f = this.find, size = font.font_size, lineH = Math.round(size * 1.6), digits = String(f.lines.length).length;
-    const weak = `${t.ansi3}55`, strong = `${t.ansi3}bb`, gutter = Math.round(digits * size * 0.62 + 18);
+    const weak = `${t.ansi3}55`, strong = `${t.ansi3}bb`;
+    // The font's own advance, measured below (a guess until then): monospace, so a column is one.
+    const charW = this.charW || size * 0.6, gutter = Math.round(digits * charW + 18), padL = 4, padR = 12;
     // Lines wrap between words, so each row's height is worked out ahead (the list draws only what
-    // shows): monospace columns that fit the width, and the same greedy wrap the row's flex does.
-    const cols = Math.max(12, Math.floor(((this.hitsW || 320) - gutter - 16) / (size * 0.62)));
+    // shows): the columns that fit, and the same greedy wrap the row's flex does. Each piece keeps
+    // where it sits (visual line, column) and where it came from, for a click to find its place.
+    const cols = Math.max(12, Math.floor(((this.hitsW || 320) - gutter - padL - padR) / charW));
     if (f.layout?.cols !== cols) {
-      const tokens = [], heights = [];
+      const tokens = [], heights = [], tops = [];
+      let top = 0;
       for (let i = 0; i < f.lines.length; i++) {
         const text = f.lines[i].replace(/\r$/, ""), on = f.byLine.get(i), pieces = [];
         let at = 0;
         for (const k of on?.hits ?? []) {
           const s = f.list[k][0] - on.start, e = Math.min(f.list[k][1] - on.start, text.length);
-          if (s > at) pieces.push({ text: text.slice(at, s) });
-          if (e > s) pieces.push({ text: text.slice(s, e), k });
+          if (s > at) pieces.push({ from: at, text: text.slice(at, s) });
+          if (e > s) pieces.push({ from: s, text: text.slice(s, e), k });
           at = Math.max(at, e);
         }
-        if (at < text.length) pieces.push({ text: text.slice(at) });
+        if (at < text.length) pieces.push({ from: at, text: text.slice(at) });
         const row = [];
-        for (const p of pieces) for (const w of p.text.replace(/\t/g, "    ").match(/\s+|\S+/g) ?? []) {
-          for (let c = 0; c < w.length; c += cols) row.push({ text: w.slice(c, c + cols), k: p.k }); // a word longer than a row breaks
+        for (const p of pieces) {
+          let from = p.from;
+          for (const w of p.text.match(/\s+|\S+/g) ?? []) {
+            const shown = w.replace(/\t/g, "    ");
+            // A word longer than a row breaks (tabs only come in runs of space, kept whole).
+            if (shown === w) for (let c = 0; c < w.length; c += cols) row.push({ text: w.slice(c, c + cols), k: p.k, from: from + c, src: w.slice(c, c + cols) });
+            else row.push({ text: shown, k: p.k, from, src: w });
+            from += w.length;
+          }
         }
-        let lines = 1, x = 0;
-        for (const w of row) { if (x > 0 && x + w.text.length > cols) { lines++; x = 0; } x += w.text.length; }
-        tokens.push(row); heights.push(lines * lineH);
+        let vl = 0, x = 0;
+        for (const w of row) { if (x > 0 && x + w.text.length > cols) { vl++; x = 0; } w.vl = vl; w.x = x; x += w.text.length; }
+        tokens.push(row); tops.push(top); heights.push((vl + 1) * lineH); top += (vl + 1) * lineH;
       }
-      f.layout = { cols, tokens, heights };
+      f.layout = { cols, tokens, heights, tops, lineH, gutter };
     }
     const { tokens, heights } = f.layout;
     const row = (i) => {
@@ -422,29 +455,72 @@ export default class Files extends View {
           .when(w.k !== undefined, el => el.bg(w.k === f.at ? strong : weak).text_color(t.foreground))
           .child(w.text))));
     };
+    const zoom = () => settings().zoom || 1;
     return v_flex().id("wf-hits-box").flex_1().min_h(0).relative().font_family(font.font_family).text_size(size).text_color(t.muted)
-      .on_size_change((box, cx) => { const w = box.width / settings().zoom; if (Math.abs(w - (this.hitsW ?? 0)) > 2) {
+      .on_size_change((box, cx) => { const w = box.width / zoom(); if (Math.abs(w - (this.hitsW ?? 0)) > 2) {
         this.hitsW = w;
         if (this.hitTarget != null) this.hitScroll.scroll_to_item(this.hitTarget, "center");
         cx.notify();
       } })
+      // A click puts the editor's cursor where it landed.
+      .on_mouse_down("left", (e, cx) => {
+        if (!e.local_position) return;
+        const x = e.local_position.x / zoom(), y = e.local_position.y / zoom() + this.hitScroll.offset().y;
+        if (x > (this.hitsW ?? 0) - padR) return; // the scrollbar
+        const at = this.hitOffset(x - padL, y);
+        if (at === null) return;
+        f.view = "edit";
+        const code = this.code;
+        cx.spawn(async (cx) => { await cx.sleep(50); if (this.code === code) await this.reveal(code, lineOf(this.text, at), cx, [at, at]); });
+        cx.notify();
+      })
+      // 100 zeros: the font's advance, so columns line up with what's drawn.
+      .child(div().id("wf-measure").absolute().top(0).left(0).opacity(0).whitespace_nowrap().child("0".repeat(100))
+        .on_size_change((box, cx) => { const w = box.width / zoom() / 100; if (w > 0 && Math.abs(w - (this.charW ?? 0)) > 0.01) { this.charW = w; cx.notify(); } }))
       .child(v_virtual_list("wf-hits", f.lines.length, heights, (i) => String(i), (range) => {
         const out = [];
         for (let i = range.start; i < range.end; i++) out.push(row(i));
         return out;
-      }).track_scroll(this.hitScroll).flex_1().pl(4).pr(12).on_item_click((key, cx) => this.setView("edit", cx, Number(key) + 1)))
+      }).track_scroll(this.hitScroll).flex_1().pl(padL).pr(padR))
       .child(Scrollbar.vertical("wf-hits").absolute().inset_0());
   }
 
+  // Where in the text a point of the highlights view is: x from the rows' left, y from the top of
+  // all rows. The row by its top, the visual line by y, the column by x, then the piece there.
+  hitOffset(x, y) {
+    const f = this.find, L = f?.layout;
+    if (!L || y < 0) return null;
+    let lo = 0, hi = L.tops.length - 1;
+    while (lo < hi) { const mid = (lo + hi + 1) >> 1; if (L.tops[mid] <= y) lo = mid; else hi = mid - 1; }
+    const i = lo, lineStart = f.lines.slice(0, i).reduce((n, l) => n + l.length + 1, 0);
+    const text = f.lines[i].replace(/\r$/, ""), row = L.tokens[i];
+    const vl = Math.floor((y - L.tops[i]) / L.lineH), col = Math.max(0, Math.round((x - L.gutter) / (this.charW || 8)));
+    if (x < L.gutter) return lineStart; // the line number: its start
+    const onLine = row.filter((w) => w.vl === vl);
+    if (!onLine.length) return lineStart + text.length;
+    for (const w of onLine) {
+      if (col < w.x + w.text.length) {
+        const into = Math.max(0, col - w.x);
+        // Tabs were drawn as four spaces: back to the characters they came from.
+        let shown = 0, k = 0;
+        while (k < w.src.length && shown + (w.src[k] === "\t" ? 4 : 1) <= into) { shown += w.src[k] === "\t" ? 4 : 1; k++; }
+        return lineStart + w.from + k;
+      }
+    }
+    const last = onLine[onLine.length - 1];
+    return lineStart + last.from + last.src.length;
+  }
+
+
 
   // The next (1) or previous (-1) match, selected and scrolled to; in the preview, marked.
-  goMatch(step, cx) {
+  goMatch(step, cx, focus = true) {
     const f = this.find, n = f?.list.length;
     if (!n) return;
-    f.at = f.at < 0 ? (step > 0 ? 0 : n - 1) : (f.at + step + n) % n;
+    f.at = f.at < 0 ? (step >= 0 ? 0 : n - 1) : (f.at + step + n) % n;
     const range = f.list[f.at];
     if (f.view === "hits") this.centerHit(lineOf(this.text, range[0]) - 1);
-    else if (this.code && !(this.preview && isMarkdown(this.file))) cx.spawn(async (cx) => this.reveal(this.code, lineOf(this.text, range[0]), cx, range));
+    else if (this.code && !(this.preview && isMarkdown(this.file))) cx.spawn(async (cx) => this.reveal(this.code, lineOf(this.text, range[0]), cx, range, focus));
     cx.notify();
   }
 
@@ -565,25 +641,183 @@ export default class Files extends View {
     });
   }
 
-  findBar(t) {
-    const f = this.find, n = f.list.length;
-    const step = (id, icon, tip, dir) => div().id(id).size(22).flex().flex_none().items_center().justify_center().rounded(5)
-      .text_color(n ? t.muted : t.dim).tooltip(tip)
-      .when(n > 0, el => el.cursor_pointer().hover(s => s.bg(t.hover).text_color(t.foreground)).on_click((_e, cx) => this.goMatch(dir, cx)))
-      .child(svg(`mods/ws-files/icons/${icon}.svg`).size(14));
-    return h_flex().h(32).flex_none().pl(12).pr(6).gap(6).items_center().border_b(1).border_color(t.border).text_size(12)
-      .child(svg("mods/workspace-chrome/search.svg").size(13).flex_none().text_color(t.dim))
-      .child(div().flex_1().min_w(0).truncate().text_color(t.foreground).child(`"${f.query}"`))
-      .child(div().flex_none().text_color(t.dim).child(!f.re ? "Can't match this pattern here" : !n ? "No matches" : f.at >= 0 ? `${f.at + 1} of ${n}${n >= 5000 ? "+" : ""}` : `${n} match${n === 1 ? "" : "es"}`))
-      .when(Boolean(f.re) && !(this.preview && isMarkdown(this.file)), el => el
-        .child(this.wsButton("wf-view-hits", "Highlights", (cx) => this.setView("hits", cx), t, f.view === "hits"))
-        .child(this.wsButton("wf-view-edit", "Edit", (cx) => this.setView("edit", cx), t, f.view === "edit")))
-      .child(step("wf-find-prev", "arrow-up", "Previous Match (⇧⌘G)", -1))
-      .child(step("wf-find-next", "arrow-down", "Next Match (⌘G)", 1))
-      .child(div().id("wf-find-close").size(22).flex().flex_none().items_center().justify_center().rounded(5).cursor_pointer().text_color(t.muted)
-        .tooltip("Close").hover(s => s.bg(t.hover).text_color(t.foreground)).on_click((_e, cx) => { this.find = null; cx.notify(); })
-        .child(svg("mods/ws-search/icons/clear.svg").size(13)));
+  // WS: find in the file. A find: { query, opts, re, list (match ranges), at, view ("edit" or
+  // "hits"), replace (its row shown), live (Change All: { starts, len, home }) }.
+  makeFind(query, opts, view) {
+    this.syncing = true; this.findQ.set_value(query); this.syncing = false;
+    return { query, opts: { matchCase: false, word: false, regex: false, ...opts }, re: matcher(query, opts), list: [], at: -1, view, replace: false, live: null, lines: [], byLine: new Map() };
   }
+
+  setQuery(query, cx) {
+    const f = this.find;
+    f.query = query; f.re = matcher(query, f.opts); f.at = -1; f.live = null;
+    this.findAll();
+    // The first match from the cursor on.
+    const from = this.code ? Math.min(this.code.selected_range().start, this.code.selected_range().end) : 0;
+    if (f.list.length) f.at = Math.max(0, f.list.findIndex(([s]) => s >= from));
+    if (f.view === "hits" && f.at >= 0) this.centerHit(lineOf(this.text, f.list[f.at][0]) - 1);
+    cx.notify();
+  }
+
+  toggleOpt(key, cx) {
+    this.find.opts[key] = !this.find.opts[key];
+    this.setQuery(this.find.query, cx);
+  }
+
+  // cmd-f: the selection (one line) becomes the query; the find box takes the keyboard.
+  openFind(cx, replace = false) {
+    if (!this.code || this.text === null) return;
+    const r = this.code.selected_range(), a = Math.min(r.start, r.end), b = Math.max(r.start, r.end);
+    const picked = b > a && !this.text.slice(a, b).includes("\n") ? this.text.slice(a, b) : null;
+    // While finding, the file shows as Highlights (the editor paints neither the matches nor,
+    // without the keyboard, its selection); Esc or a click on a line goes back to it.
+    if (!this.find) this.find = this.makeFind(picked ?? "", {}, "hits");
+    else {
+      this.find.view = "hits";
+      if (picked !== null) { this.syncing = true; this.findQ.set_value(picked); this.syncing = false; }
+    }
+    if (replace) this.find.replace = true;
+    this.setQuery(this.findQ.value(), cx);
+    this.findQ.set_selected_range({ start: 0, end: this.findQ.value().length });
+    this.findQ.focus();
+  }
+
+  // Back to the editor, on the current match (selected; atEnd: the cursor after it), or after
+  // Change All's word.
+  closeFind(cx, atEnd = false) {
+    const f = this.find, code = this.code;
+    this.find = null;
+    if (code && f?.live) {
+      const home = f.live.starts[f.live.home] + f.live.len;
+      cx.spawn(async (cx) => { await cx.sleep(50); if (this.code === code) await this.reveal(code, lineOf(this.text, home), cx, [home, home]); });
+    } else if (code && f?.at >= 0 && f.list[f.at]) {
+      const range = atEnd ? [f.list[f.at][1], f.list[f.at][1]] : f.list[f.at];
+      cx.spawn(async (cx) => { await cx.sleep(50); if (this.code === code) await this.reveal(code, lineOf(this.text, range[0]), cx, range); });
+    } else code?.focus();
+    cx.notify();
+  }
+
+  // What a match becomes: the replacement as typed, or with $1-style groups for a regex.
+  replacement(match) {
+    const f = this.find, to = this.findR.value();
+    if (!f.opts.regex) return to;
+    return match.replace(new RegExp(f.re.source, f.re.flags.replace("g", "")), to);
+  }
+
+  // The current match replaced (one undo step), then the next one.
+  replaceOne(cx) {
+    const f = this.find;
+    if (!f || !this.code || this.truncated || !f.list.length) return;
+    if (f.at < 0) { this.goMatch(1, cx, false); return; }
+    const [s, e] = f.list[f.at], to = this.replacement(this.text.slice(s, e));
+    this.code.set_selected_range({ start: s, end: e });
+    this.code.replace(to);
+    this.text = this.code.value(); this.findAll();
+    const k = f.list.findIndex(([a]) => a >= s + to.length);
+    f.at = k; // -1: none left after it
+    if (k >= 0) this.goMatch(0, cx, false); else cx.notify();
+  }
+
+  // Every match replaced in one step: the span from the first to the last, rewritten.
+  replaceAll(cx) {
+    const f = this.find;
+    if (!f || !this.code || this.truncated || !f.list.length) return;
+    const first = f.list[0][0], last = f.list[f.list.length - 1][1];
+    let out = "", at = first;
+    for (const [s, e] of f.list) { out += this.text.slice(at, s) + this.replacement(this.text.slice(s, e)); at = e; }
+    this.code.set_selected_range({ start: first, end: last });
+    this.code.replace(out);
+    const n = f.list.length;
+    this.text = this.code.value(); this.findAll(); f.at = -1;
+    notify({ title: "Replace", body: `Replaced ${n} occurrence${n === 1 ? "" : "s"}.`, timeout: 2500 });
+    cx.notify();
+  }
+
+  // cmd-shift-l: the selected word (or the one at the cursor) in every place it is, changed as you
+  // type in the box: what multiple cursors would do (Herdr's editor has one cursor).
+  changeAll(cx) {
+    if (!this.code || this.truncated || this.text === null) return;
+    const r = this.code.selected_range();
+    let a = Math.min(r.start, r.end), b = Math.max(r.start, r.end);
+    if (a === b) { // the word at the cursor
+      while (a > 0 && /[\p{L}\p{N}_$]/u.test(this.text[a - 1])) a--;
+      while (b < this.text.length && /[\p{L}\p{N}_$]/u.test(this.text[b])) b++;
+    }
+    const word = this.text.slice(a, b);
+    if (!word || word.includes("\n")) { notify({ title: "Change All Occurrences", body: "Select a word, or put the cursor in one.", level: "warning", timeout: 2500 }); return; }
+    this.find = this.makeFind(word, { matchCase: true, word: /^[\p{L}\p{N}_$]+$/u.test(word) }, "hits");
+    this.findAll();
+    const f = this.find;
+    f.replace = true;
+    f.at = Math.max(0, f.list.findIndex(([s]) => s === a));
+    f.live = { starts: f.list.map(([s]) => s), len: word.length, home: f.at };
+    if (f.list[f.at]) this.centerHit(lineOf(this.text, f.list[f.at][0]) - 1);
+    this.syncing = true; this.findR.set_value(word); this.syncing = false;
+    this.findR.set_selected_range({ start: word.length, end: word.length });
+    this.findR.focus();
+    cx.notify();
+  }
+
+  // Change All: every place the word was now holds what the box holds.
+  applyLive(cx) {
+    const f = this.find, live = f.live, to = this.findR.value();
+    if (!this.code || !live.starts.length || to.includes("\n")) return;
+    const first = live.starts[0], last = live.starts[live.starts.length - 1] + live.len;
+    let out = "", at = first;
+    for (const s of live.starts) { out += this.text.slice(at, s) + to; at = s + live.len; }
+    this.syncing = true;
+    this.code.set_selected_range({ start: first, end: last });
+    this.code.replace(out);
+    this.text = this.code.value();
+    live.starts = live.starts.map((s, i) => s + i * (to.length - live.len)); live.len = to.length;
+    const home = live.starts[live.home] + to.length;
+    this.code.set_selected_range({ start: home, end: home });
+    // The bar follows the word: its query is now the new one.
+    f.query = to; f.re = to ? matcher(to, f.opts) : null;
+    this.findQ.set_value(to);
+    this.syncing = false;
+    this.findAll(); f.at = live.home;
+    if (f.view === "hits") this.centerHit(lineOf(this.text, home) - 1);
+    cx.notify();
+  }
+
+  findBar(t) {
+    const f = this.find, n = f.list.length, md = this.preview && isMarkdown(this.file);
+    const icon = (id, name, tip, onClick, enabled = true) => div().id(id).size(22).flex().flex_none().items_center().justify_center().rounded(5)
+      .text_color(enabled ? t.muted : t.dim).tooltip(tip)
+      .when(enabled, el => el.cursor_pointer().hover(s => s.bg(t.hover).text_color(t.foreground)).on_click((_e, cx) => onClick(cx)))
+      .child(svg(name).size(14));
+    const option = (id, label, tip, key) => div().id(id).h(20).px(4).flex().flex_none().items_center().justify_center().rounded(4)
+      .text_size(11.5).font_medium().cursor_pointer().tooltip(tip)
+      .text_color(f.opts[key] ? t.foreground : t.dim).when(f.opts[key], (el) => el.bg(t.selected).border_1().border_color(t.accent))
+      .hover((s) => s.bg(t.hover).text_color(t.foreground)).on_click((_e, cx) => this.toggleOpt(key, cx)).child(label);
+    const box = (input) => h_flex().h(28).flex_1().min_w(0).pl(8).pr(4).gap(2).items_center().rounded(6).border_1().border_color(t.border).bg(t.background)
+      .child(Input.new(input).flex_1().min_w(0).h_full().text_size(12.5).text_color(t.foreground));
+    const count = !f.query ? "" : !f.re ? "Bad pattern" : !n ? "No results" : f.at >= 0 ? `${f.at + 1} of ${n}${n >= 5000 ? "+" : ""}` : `${n} found`;
+    return v_flex().flex_none().px(6).py(5).gap(4).border_b(1).border_color(t.border).text_size(12)
+      .on_key_down((e, cx) => {
+        if (e.keystroke === "escape") { cx.stop_propagation(); this.closeFind(cx); }
+        else if (e.keystroke === "down" || e.keystroke === "up") { cx.stop_propagation(); this.goMatch(e.keystroke === "down" ? 1 : -1, cx, false); }
+      })
+      .child(h_flex().gap(3).items_center()
+        .child(icon("wf-find-replace", `mods/files/chevron-${f.replace ? "down" : "right"}.svg`, "Toggle Replace", (cx) => { f.replace = !f.replace; f.live = null; cx.notify(); }, !this.truncated))
+        .child(box(this.findQ)
+          .child(option("wf-case", "Aa", "Match Case", "matchCase"))
+          .child(option("wf-word", "ab", "Match Whole Word", "word"))
+          .child(option("wf-regex", ".*", "Use Regular Expression", "regex")))
+        .child(div().flex_none().min_w(54).text_right().text_color(n || !f.query ? t.dim : t.ansi1).child(count))
+        .child(icon("wf-find-prev", "mods/ws-files/icons/arrow-up.svg", "Previous Match (↑, ⇧⌘G)", (cx) => this.goMatch(-1, cx), n > 0))
+        .child(icon("wf-find-next", "mods/ws-files/icons/arrow-down.svg", "Next Match (↓, ⌘G)", (cx) => this.goMatch(1, cx), n > 0))
+        .when(Boolean(f.re) && !md, el => el.child(this.wsButton("wf-view-hits", "Highlights", (cx) => this.setView(f.view === "hits" ? "edit" : "hits", cx), t, f.view === "hits")))
+        .child(icon("wf-find-close", "mods/ws-search/icons/clear.svg", "Close (Esc)", (cx) => this.closeFind(cx))))
+      .when(f.replace && !md, el => el.child(h_flex().gap(3).items_center().pl(25)
+        .child(box(this.findR))
+        .when(Boolean(f.live), el => el.child(div().flex_none().pr(4).text_color(t.dim).child(`Changing ${f.live.starts.length} · Enter when done`)))
+        .when(!f.live, el => el
+          .child(this.wsButton("wf-replace-one", "Replace", (cx) => this.replaceOne(cx), t))
+          .child(this.wsButton("wf-replace-all", "All", (cx) => this.replaceAll(cx), t)))));
+  }
+
 
   iconButton(id, icon, onClick, t) {
     return div().id(id).size(24).flex().flex_none().items_center().justify_center().rounded(6).cursor_pointer().text_color(t.muted)
@@ -715,7 +949,7 @@ export default class Files extends View {
         .child(div().flex_1().min_w(0).text_size(12).child("This file changed on disk since you opened it."))
         .child(this.wsButton("wf-overwrite", "Overwrite", (cx) => this.save(cx, true), t))
         .child(this.wsButton("wf-reload", "Reload from disk", (cx) => this.revert(cx), t))))
-      // WS: Search's query in this file: how many, which, and ↑ ↓ (cmd-g, cmd-shift-g) between them.
+      // WS: the find bar (cmd-f, or Search's query): how many, which, ↑ ↓ (cmd-g, cmd-shift-g), Replace.
       .when(Boolean(this.file && this.find && this.text !== null), el => el.child(this.findBar(t)))
       .when(!this.file, el => el.child(v_flex().id("files-tree").flex_1().min_h(0).overflow_y_scrollbar().p(6)
         .when(Boolean(this.creating), el => el.child(this.createRow(t)))
@@ -731,9 +965,19 @@ export default class Files extends View {
           // WS: Search's highlights, until Edit.
           : this.find?.view === "hits" && this.find.re ? this.hitsView(t, font)
           // WS: cmd-s saves.
-          : v_flex().id("wf-editor").flex_1().min_h(0)
+          : v_flex().id("wf-editor").flex_1().min_h(0).key_context("WsFilesCode")
+            .on_action("ws_files::Find", (_e, cx) => this.openFind(cx))
+            .on_action("ws_files::Replace", (_e, cx) => this.openFind(cx, true))
+            .on_action("ws_files::ChangeAll", (_e, cx) => this.changeAll(cx))
+            .on_action("ws_files::NextMatch", (_e, cx) => this.goMatch(1, cx))
+            .on_action("ws_files::PrevMatch", (_e, cx) => this.goMatch(-1, cx))
+            .on_action("ws_files::Save", (_e, cx) => this.save(cx))
             .on_key_down((e, cx) => {
               if (e.keystroke === "cmd-s") { cx.stop_propagation(); this.save(cx); }
+              else if (e.keystroke === "cmd-f") { cx.stop_propagation(); this.openFind(cx); }
+              else if (e.keystroke === "cmd-alt-f") { cx.stop_propagation(); this.openFind(cx, true); }
+              else if (e.keystroke === "cmd-shift-l") { cx.stop_propagation(); this.changeAll(cx); }
+              else if (this.find && e.keystroke === "escape") { cx.stop_propagation(); this.closeFind(cx); }
               else if (this.find && (e.keystroke === "cmd-g" || e.keystroke === "f3")) { cx.stop_propagation(); this.goMatch(1, cx); }
               else if (this.find && (e.keystroke === "cmd-shift-g" || e.keystroke === "shift-f3")) { cx.stop_propagation(); this.goMatch(-1, cx); }
             })
