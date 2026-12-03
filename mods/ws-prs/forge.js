@@ -5,7 +5,8 @@
 //             url, head, base, updatedAt, additions, deletions, review, checks, comments }
 //   Detail  PR + { body, headSha, mergeable, mergeState, files, timeline, threads, checkList,
 //             reviewers, diffRefs }
-// `review`: "approved" | "changes" | "required" | null; `checks`: "pass" | "fail" | "pending" | null.
+// `review`: "approved" | "changes" | "required" | null; `checks`: "pass" | "fail" | "pending" (running) |
+// "waiting" (queued, or held for approval: nothing running yet) | null.
 // The normalizers are pure (tests feed them recorded JSON); the rest runs gh / glab.
 import { exec, appHome, writeTextFile } from "herdr";
 
@@ -25,22 +26,29 @@ export function parseRemote(url) {
 
 const lower = (s) => String(s ?? "").toLowerCase();
 
-/** GitHub's statusCheckRollup / GitLab's pipeline status → "pass" | "fail" | "pending" | null. */
+/** GitHub's statusCheckRollup / GitLab's pipeline status → "pass" | "fail" | "pending" | "waiting" | null. Running outranks waiting. */
 export function rollup(states) {
   if (!states.length) return null;
   if (states.some((s) => s === "fail")) return "fail";
   if (states.some((s) => s === "pending")) return "pending";
+  if (states.some((s) => s === "waiting")) return "waiting";
   return "pass";
 }
 
-/** One GitHub check (CheckRun or StatusContext) → { name, group, status, url, runId }. */
+/**
+ * One GitHub check (CheckRun or StatusContext) → { name, group, status, url, runId }.
+ * status: pass, fail, skip, "pending" (running now) or "waiting" (queued, or expected: not started).
+ */
 export function ghCheck(c) {
   const conclusion = lower(c.conclusion ?? c.state), status = lower(c.status);
-  const done = c.__typename === "StatusContext" ? conclusion !== "pending" && conclusion !== "expected" : status === "completed";
-  const st = !done ? "pending"
-    : ["success", "neutral"].includes(conclusion) ? "pass"
-      : ["skipped", "stale"].includes(conclusion) ? "skip"
-        : "fail";
+  const context = c.__typename === "StatusContext";
+  const waiting = context ? conclusion === "expected" : ["queued", "waiting", "pending", "requested"].includes(status);
+  const done = context ? conclusion !== "pending" && conclusion !== "expected" : status === "completed";
+  const st = waiting ? "waiting"
+    : !done ? "pending"
+      : ["success", "neutral"].includes(conclusion) ? "pass"
+        : ["skipped", "stale"].includes(conclusion) ? "skip"
+          : "fail";
   const url = c.detailsUrl ?? c.targetUrl ?? null;
   const run = /\/actions\/runs\/(\d+)/.exec(url ?? "");
   return { name: c.name ?? c.context ?? "check", group: c.workflowName ?? "", status: st, url, runId: run ? run[1] : null };
@@ -112,7 +120,8 @@ export function splitDiff(text) {
 // GitLab
 
 const glState = (s) => (s === "merged" ? "merged" : s === "closed" || s === "locked" ? "closed" : "open");
-const glChecks = (s) => (!s ? null : s === "success" ? "pass" : ["failed", "canceled"].includes(s) ? "fail" : ["skipped", "manual"].includes(s) ? null : "pending");
+const GL_WAITING = ["created", "pending", "waiting_for_resource", "waiting_for_callback", "scheduled", "preparing"];
+const glChecks = (s) => (!s ? null : s === "success" ? "pass" : ["failed", "canceled"].includes(s) ? "fail" : ["skipped", "manual"].includes(s) ? null : GL_WAITING.includes(s) ? "waiting" : "pending");
 
 /** A GitLab merge request (list or single) → PR. `repo`: its project path (lists across projects give references.full). */
 export function glPR(m, host, repo) {
@@ -194,7 +203,6 @@ async function bodyFile(obj) {
 const drop = (file) => run("rm", ["-f", file]);
 
 const GH_LIST = "number,title,author,isDraft,reviewDecision,statusCheckRollup,updatedAt,headRefName,baseRefName,url,additions,deletions,state";
-const GH_SEARCH = "number,title,author,isDraft,updatedAt,url,state,repository,commentsCount";
 const GH_VIEW = `${GH_LIST},body,mergeable,mergeStateStatus,changedFiles,files,reviews,comments,headRefOid,reviewRequests,createdAt`;
 const THREADS = `query($owner:String!,$name:String!,$n:Int!){repository(owner:$owner,name:$name){pullRequest(number:$n){reviewThreads(first:100){nodes{id isResolved isOutdated path line originalLine diffSide comments(first:50){nodes{id author{login} body createdAt}}}}}}}`;
 
@@ -203,32 +211,36 @@ const glApi = (host, args) => ["api", "--hostname", host, ...args];
 
 // ---------- the forge interface ----------
 
-/**
- * PRs of a repository. `state`: "open" | "closed" (closed and merged).
- * @returns {Promise<any[]>}
- */
-export async function listRepo(where, state) {
-  const { forge, host, path } = where;
-  if (forge === "github") {
-    const rows = await json("gh", ["pr", "list", "-R", `${host}/${path}`, "--state", state === "open" ? "open" : "closed", "--limit", "50", "--json", GH_LIST]);
-    return (rows ?? []).map((p) => ghPR(p, host, path));
-  }
-  const rows = await json("glab", glApi(host, [`${glProject(path)}/merge_requests?state=${state === "open" ? "opened" : "merged"}&per_page=50&order_by=updated_at`]));
-  const more = state === "open" ? [] : await json("glab", glApi(host, [`${glProject(path)}/merge_requests?state=closed&per_page=30&order_by=updated_at`]));
-  return [...(rows ?? []), ...(more ?? [])].map((m) => glPR(m, host, path)).sort((a, b) => b.updatedAt - a.updatedAt);
+const glUsers = new Map();
+/** The signed-in GitLab user's name on a host (asked once). */
+async function glMe(host) {
+  if (!glUsers.has(host)) glUsers.set(host, (await json("glab", glApi(host, ["user"]))).username);
+  return glUsers.get(host);
 }
 
-/** PRs across every repository: waiting on your review ("review") or yours ("mine"). */
-export async function listMine(forge, host, scope, state) {
+/**
+ * PRs of this repository only. `state`: "open" | "closed" (closed and merged).
+ * `scope`: "repo" (all of them) | "review" (waiting on your review) | "mine" (yours).
+ * @returns {Promise<any[]>}
+ */
+export async function listRepo(where, state, scope = "repo") {
+  const { forge, host, path } = where;
   if (forge === "github") {
-    const who = scope === "review" ? "--review-requested=@me" : "--author=@me";
-    const rows = await json("gh", ["search", "prs", who, `--state=${state === "open" ? "open" : "closed"}`, "--limit", "50", "--json", GH_SEARCH, ...(host !== "github.com" ? ["--hostname", host] : [])]);
-    return (rows ?? []).map((p) => ghPR({ ...p, state: lower(p.state) === "closed" ? "CLOSED" : p.state?.toUpperCase?.() ?? p.state }, host, null));
+    const base = ["pr", "list", "-R", `${host}/${path}`, "--limit", "50", "--json", GH_LIST,
+      ...(scope === "mine" ? ["--author", "@me"] : scope === "review" ? ["--search", "review-requested:@me"] : [])];
+    // The Closed list is closed and merged, as GitHub's own. Older gh leaves merged out of "closed",
+    // newer includes them: ask for both and keep each PR once.
+    const states = state === "open" ? ["open"] : ["closed", "merged"];
+    const lists = await Promise.all(states.map((st) => json("gh", [...base, "--state", st])));
+    const seen = new Set();
+    return lists.flat().filter((p) => !seen.has(p.number) && seen.add(p.number)).map((p) => ghPR(p, host, path))
+      .sort((a, b) => b.updatedAt - a.updatedAt).slice(0, 50);
   }
-  const me = await json("glab", glApi(host, ["user"]));
-  const who = scope === "review" ? `reviewer_username=${encodeURIComponent(me.username)}` : `author_username=${encodeURIComponent(me.username)}`;
-  const rows = await json("glab", glApi(host, [`merge_requests?scope=all&${who}&state=${state === "open" ? "opened" : "merged"}&per_page=50`]));
-  return (rows ?? []).map((m) => glPR(m, host, null));
+  const who = scope === "mine" ? `&author_username=${encodeURIComponent(await glMe(host))}` : scope === "review" ? `&reviewer_username=${encodeURIComponent(await glMe(host))}` : "";
+  const list = (st, n) => json("glab", glApi(host, [`${glProject(path)}/merge_requests?state=${st}&per_page=${n}&order_by=updated_at${who}`]));
+  const rows = await list(state === "open" ? "opened" : "merged", 50);
+  const more = state === "open" ? [] : await list("closed", 30);
+  return [...(rows ?? []), ...(more ?? [])].map((m) => glPR(m, host, path)).sort((a, b) => b.updatedAt - a.updatedAt);
 }
 
 /** Everything the PR's page shows, and each file's diff text (Map). */

@@ -37,6 +37,24 @@ test("GitHub list row and checks", () => {
   assert.equal(rollup(["pass", "fail", "pending"]), "fail");
 });
 
+test("checks: queued or expected is waiting, not running; running outranks waiting", () => {
+  const run = (status, conclusion = "") => ghCheck({ __typename: "CheckRun", name: "x", status, conclusion }).status;
+  assert.equal(run("IN_PROGRESS"), "pending", "running now");
+  for (const s of ["QUEUED", "WAITING", "PENDING", "REQUESTED"]) assert.equal(run(s), "waiting", s);
+  assert.equal(run("COMPLETED", "SUCCESS"), "pass");
+  assert.equal(ghCheck({ __typename: "StatusContext", context: "c", state: "EXPECTED" }).status, "waiting");
+  assert.equal(ghCheck({ __typename: "StatusContext", context: "c", state: "PENDING" }).status, "pending");
+  assert.equal(rollup(["pass", "waiting"]), "waiting");
+  assert.equal(rollup(["waiting", "pending", "pass"]), "pending");
+  assert.equal(rollup(["waiting", "fail"]), "fail");
+  const queued = { number: 1, title: "t", state: "OPEN", statusCheckRollup: [{ __typename: "CheckRun", name: "ci", status: "QUEUED", conclusion: "" }] };
+  assert.equal(ghPR(queued, "github.com", "o/r").checks, "waiting");
+  const gl = (status) => glPR({ iid: 1, title: "t", state: "opened", head_pipeline: { status }, author: {} }, "gitlab.com", "g/p").checks;
+  assert.equal(gl("running"), "pending");
+  for (const s of ["created", "pending", "waiting_for_resource", "scheduled", "preparing"]) assert.equal(gl(s), "waiting", s);
+  assert.equal(gl("success"), "pass");
+});
+
 test("GitHub detail: files, a timeline in time order, threads", () => {
   const view = {
     number: 7, title: "T", author: { login: "a" }, state: "MERGED", body: "desc", headRefOid: "abc", mergeable: "MERGEABLE", mergeStateStatus: "CLEAN",

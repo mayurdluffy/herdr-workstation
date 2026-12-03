@@ -14,10 +14,10 @@
 import { View, div, svg } from "gpui-kit";
 import { v_flex, h_flex, Textarea, TextareaState, TextView } from "gpui-base";
 import { exec, theme, settings, focused, panes, spaces, layout, window, notify, run, setShared, shared, checking, nextCommand } from "herdr";
-import { parseRemote, listRepo, listMine, detail, comment, review, reply, resolve, merge, setOpen, setDraft, rerunFailed, checkout } from "./forge.js";
+import { parseRemote, listRepo, detail, comment, review, reply, resolve, merge, setOpen, setDraft, rerunFailed, checkout } from "./forge.js";
 import { parseDiff, markWords } from "./diff-words.js";
 import { addComment, currentAgent, send, agentLabel } from "./comments.js";
-import { repoHead, currentBranch, watchBranch } from "./repo-sync.js";
+import { repoHead, currentBranch, watchBranch, watchChanges } from "./repo-sync.js";
 
 const WAITING = "ws.prs.waiting";
 const ROW = 20;
@@ -76,7 +76,10 @@ export default class PRs extends View {
   init(_props, cx) {
     this.where = null;        // { forge, host, path, root, on } of the focused repository
     this.whereFor = null;     // the folder `where` was found for
-    this.scope = localStorage.getItem("ws-prs.scope") ?? "repo"; // "repo" | "review" | "mine"
+    this.locKey = null;       // the space and folder the panel last followed
+    this.locateSeq = 0;
+    this.lastCwd = null;      // { space, cwd }: the last terminal folder seen in a space
+    this.scope = localStorage.getItem("ws-prs.scope") ?? "repo"; // "repo" (all of this repository's) | "review" | "mine"
     this.state = "open";      // "open" | "closed"
     this.byBranch = localStorage.getItem("ws-prs.byBranch") !== "0"; // This repo: only the checked-out branch's PRs
     this.autoKey = null;      // the repo and branch whose PR was opened by itself (once each)
@@ -121,6 +124,10 @@ export default class PRs extends View {
     });
     cx.timer.every(5000, (cx) => this.tick(cx));
     watchBranch(cx, (cx) => this.onBranch(cx));
+    // The panel is of the focused space's repository: a space (or terminal) in another one changes it.
+    cx.timer.every(500, (cx) => this.follow(cx));
+    // A push, pull or commit: the PR's checks and state may have changed.
+    watchChanges(cx, (cx) => { if (this.shown() && Date.now() - this.listAt > 5000) this.loadList(cx, true); });
     this.tick(cx);
     this.countWaiting(cx);
     cx.timer.every(300000, (cx) => this.countWaiting(cx));
@@ -139,9 +146,39 @@ export default class PRs extends View {
   }
 
   location() {
-    const space = spaces().find((s) => s.active), f = focused();
+    const space = spaces().find((s) => s.active), f = focused(), id = space?.id ?? null;
     const pane = f?.pane ? panes().find((p) => p.pane === f.pane) : null;
-    return { cwd: (pane?.terminal ? pane.cwd : null) ?? (f?.terminal ? f.cwd : null) ?? space?.folder ?? null, on: space?.machine ?? null };
+    const here = (pane?.terminal ? pane.cwd : null) ?? (f?.terminal ? f.cwd : null);
+    // A panel has no folder (clicking into this one): keep the space's last terminal folder, else its own.
+    if (here) this.lastCwd = { space: id, cwd: here };
+    const last = this.lastCwd?.space === id ? this.lastCwd.cwd : null;
+    return { cwd: here ?? last ?? space?.folder ?? null, on: space?.machine ?? null, space: id };
+  }
+
+  /** The repository's name, or null outside one. */
+  repoId(w = this.where) { return w ? `${w.host}/${w.path}` : null; }
+
+  /** Another space, terminal or machine: find its repository, and start over if it is another one. */
+  follow(cx) {
+    const { cwd, on, space } = this.location();
+    const key = `${space ?? ""}|${on ?? ""}|${cwd ?? ""}`;
+    if (key === this.locKey) return;
+    this.locKey = key;
+    cx.spawn(async (cx) => {
+      const before = this.repoId();
+      await this.locate();
+      if (before !== this.repoId()) this.moved(cx);
+      cx.notify();
+    });
+  }
+
+  /** In another repository: nothing of the last one's PRs stays. */
+  moved(cx) {
+    this.pr = null; this.sheet = null; this.compose = null; this.replying = null; this.range = null; this.diffs = new Map();
+    this.list = []; this.listKey = null; this.listError = null; this.autoKey = null;
+    setShared(WAITING, null);
+    this.countWaiting(cx);
+    if (this.shown()) this.loadList(cx, true);
   }
 
   /** The focused repository's forge and path, from its origin remote (else its first remote). */
@@ -149,6 +186,7 @@ export default class PRs extends View {
     const { cwd, on } = this.location();
     if (!cwd) return null;
     if (this.whereFor === `${on ?? ""}:${cwd}`) return this.where;
+    const mine = ++this.locateSeq;
     const git = (args) => exec("git", args, { cwd, on }).catch(() => ({ code: 1, stdout: "", stderr: "" }));
     const top = await git(["rev-parse", "--show-toplevel"]);
     let where = null;
@@ -159,6 +197,7 @@ export default class PRs extends View {
       const r = parseRemote(url);
       if (r) where = { ...r, root: top.stdout.trim(), on };
     }
+    if (mine !== this.locateSeq) return this.where; // a newer look (another space) is under way
     this.whereFor = `${on ?? ""}:${cwd}`;
     this.where = where;
     return where;
@@ -173,7 +212,7 @@ export default class PRs extends View {
   }
 
   /** Whether the list is narrowed to the checked-out branch's PRs. */
-  filtering() { return this.scope === "repo" && this.byBranch && Boolean(this.branchNow()); }
+  filtering() { return this.byBranch && Boolean(this.branchNow()); }
 
   shownList() {
     const b = this.filtering() ? this.branchNow() : null;
@@ -220,12 +259,13 @@ export default class PRs extends View {
     });
   }
 
-  /** How many PRs wait on your review: the PRs button's badge. */
+  /** How many of this repository's PRs wait on your review: the PRs button's badge. */
   countWaiting(cx) {
+    const w = this.where;
+    if (!w) { setShared(WAITING, null); return; }
     cx.spawn(async (_cx) => {
-      const forge = this.where?.forge ?? "github", host = this.where?.host ?? "github.com";
-      const rows = await listMine(forge, host, "review", "open").catch(() => null);
-      if (rows) setShared(WAITING, rows.length);
+      const rows = await listRepo(w, "open", "review").catch(() => null);
+      if (rows && this.repoId() === this.repoId(w)) setShared(WAITING, rows.length);
     });
   }
 
@@ -237,23 +277,27 @@ export default class PRs extends View {
   }
   setState(state, cx) { this.state = state; this.list = []; this.loadList(cx, true); cx.notify(); }
 
+  listKeyNow() { return `${this.scope}|${this.state}|${this.repoId() ?? ""}`; }
+
   loadList(cx, force) {
-    const w = this.where;
-    const key = `${this.scope}|${this.state}|${this.scope === "repo" ? `${w?.host}/${w?.path}` : w?.forge ?? "github"}`;
-    if (this.loadingList || (!force && key === this.listKey && Date.now() - this.listAt < 60000)) return;
-    if (this.scope === "repo" && !w) { this.list = []; this.listKey = key; this.listError = "This folder isn't a GitHub or GitLab repository. To review or Mine shows PRs everywhere."; return; }
+    const w = this.where, key = this.listKeyNow();
+    // While checks are running or waiting the list is looked at more often.
+    const fresh = this.list.some((p) => p.checks === "pending" || p.checks === "waiting") ? 15000 : 60000;
+    if (this.loadingList || (!force && key === this.listKey && Date.now() - this.listAt < fresh)) return;
+    if (!w) { this.list = []; this.listKey = key; this.listError = "This folder isn't a GitHub or GitLab repository."; return; }
     this.loadingList = true;
     cx.spawn(async (cx) => {
+      let stale = false;
       try {
-        const rows = this.scope === "repo" ? await listRepo(w, this.state)
-          : await listMine(w?.forge ?? "github", w?.host ?? "github.com", this.scope, this.state);
+        const rows = await listRepo(w, this.state, this.scope);
+        if (key !== this.listKeyNow()) { stale = true; return; } // another space, tab or filter meanwhile
         this.list = rows; this.listError = null;
         if (this.scope === "review" && this.state === "open") setShared(WAITING, rows.length);
       } catch (e) {
-        this.listError = String(e?.message ?? e); this.list = [];
+        if (key === this.listKeyNow()) { this.listError = String(e?.message ?? e); this.list = []; } else stale = true;
       } finally {
         this.listKey = key; this.listAt = Date.now(); this.loadingList = false;
-        this.autoOpen(cx);
+        if (stale) this.loadList(cx, true); else this.autoOpen(cx);
         cx.notify();
       }
     });
@@ -454,10 +498,15 @@ export default class PRs extends View {
     return pr.draft ? this.badge("Draft", t.dim, t) : this.badge("Open", t.ansi2, t);
   }
 
-  checksMark(state, t) {
-    if (!state) return null;
-    const color = state === "pass" ? t.ansi2 : state === "fail" ? t.ansi1 : t.ansi3;
-    return div().flex_none().size(8).rounded(4).bg(color);
+  /** A check's dot: green passed, red failing, a filled amber one running, an amber ring waiting (queued, not started). */
+  dot(state, t, id, prefix = "") {
+    const tip = { pass: "passed", fail: "failing", pending: "running", waiting: "waiting to start" }[state] ?? state;
+    const d = div().id(id).flex_none().size(8).rounded(4).tooltip(`${prefix}${tip}`);
+    return state === "waiting" ? d.border_1().border_color(t.ansi3) : d.bg(state === "pass" ? t.ansi2 : state === "fail" ? t.ansi1 : state === "pending" ? t.ansi3 : t.dim);
+  }
+
+  checksMark(state, t, id) {
+    return state ? this.dot(state, t, id, "Checks ") : null;
   }
 
   reviewText(pr, t) {
@@ -473,15 +522,15 @@ export default class PRs extends View {
     const head = v_flex().flex_none().border_b(1).border_color(t.border)
       .child(h_flex().h(40).px(14).gap(8).items_center()
         .child(div().font_semibold().child(w?.forge === "gitlab" ? "Merge requests" : "Pull requests"))
-        .child(div().flex_1().min_w(0).truncate().text_size(11).text_color(t.dim).child(this.scope === "repo" ? repoName : "everywhere"))
+        .child(div().flex_1().min_w(0).truncate().text_size(11).text_color(t.dim).child(repoName))
         .when(this.loadingList, (e) => e.child(svg("mods/workspace-chrome/spinner.svg").size(12).flex_none().spin(900)))
         .child(this.chip("pr-refresh", "Refresh", false, (cx) => { this.whereFor = null; cx.spawn(async (cx) => { await this.locate(); this.loadList(cx, true); cx.notify(); }); }, t)))
       .child(h_flex().h(32).px(12).gap(4).items_center()
-        .child(this.chip("pr-repo", "This repo", this.scope === "repo", (cx) => this.setScope("repo", cx), t))
+        .child(this.chip("pr-repo", "All", this.scope === "repo", (cx) => this.setScope("repo", cx), t))
         .child(this.chip("pr-review", `To review${shared(WAITING) ? ` ${shared(WAITING)}` : ""}`, this.scope === "review", (cx) => this.setScope("review", cx), t))
         .child(this.chip("pr-mine", "Mine", this.scope === "mine", (cx) => this.setScope("mine", cx), t))
         .child(div().flex_1())
-        .when(this.scope === "repo" && Boolean(this.branchNow()), (e) => e.child(div().id("pr-branch").h(22).px(8).max_w(130).flex().flex_none().items_center().rounded(6).text_size(11.5).cursor_pointer()
+        .when(Boolean(this.branchNow()), (e) => e.child(div().id("pr-branch").h(22).px(8).max_w(130).flex().flex_none().items_center().rounded(6).text_size(11.5).cursor_pointer()
           .bg(this.byBranch ? t.selected : t.background).text_color(this.byBranch ? t.foreground : t.muted).hover((s) => s.bg(t.hover))
           .tooltip(this.byBranch ? "Showing this branch's pull requests: click for the whole repository" : "Click to show only this branch's pull requests")
           .on_click((_e, cx) => this.setByBranch(!this.byBranch, cx)).child(div().truncate().child(`⎇ ${this.branchNow()}`))))
@@ -491,10 +540,9 @@ export default class PRs extends View {
       .hover((s) => s.bg(t.hover)).on_click((_e, cx) => this.open(pr, cx))
       .child(h_flex().gap(6).items_center()
         .child(div().flex_1().min_w(0).truncate().font_medium().when(pr.draft, (e) => e.text_color(t.muted)).child(pr.title))
-        .child(this.checksMark(pr.checks, t) ?? div()))
+        .child(this.checksMark(pr.checks, t, `pr-ck-${i}`) ?? div()))
       .child(h_flex().gap(6).items_center().text_size(11).text_color(t.dim)
         .child(div().flex_none().child(`#${pr.number}`))
-        .when(this.scope !== "repo", (e) => e.child(div().flex_none().max_w(160).truncate().child(pr.repo)))
         .child(div().flex_none().max_w(110).truncate().child(pr.author))
         .child(div().flex_none().child(ago(pr.updatedAt)))
         .when(pr.additions != null, (e) => e.child(div().flex_none().text_color(t.ansi2).child(`+${pr.additions}`)).child(div().flex_none().text_color(t.ansi1).child(`−${pr.deletions}`)))
@@ -504,7 +552,7 @@ export default class PRs extends View {
     const shown = this.shownList();
     const empty = this.listError ?? (this.loadingList ? "Loading…"
       : this.filtering() ? `No ${this.state} pull request for ${this.branchNow()}. Click ⎇ ${this.branchNow()} above to see the whole repository.`
-      : this.state === "open" ? "No open pull requests here." : "No closed pull requests here.");
+      : `No ${this.state} pull requests${this.scope === "review" ? " waiting on your review" : this.scope === "mine" ? " of yours" : ""} in ${repoName}.`);
     return v_flex().size_full().min_h(0)
       .child(head)
       .child(div().id("pr-list").w_full().h(Math.max(0, this.height - 75)).flex_none().overflow_y_scrollbar()
@@ -696,13 +744,14 @@ export default class PRs extends View {
   }
 
   checksView(pr, t, bodyH) {
-    const checks = [...(pr.checkList ?? [])].sort((a, b) => ({ fail: 0, pending: 1, pass: 2, skip: 3 })[a.status] - ({ fail: 0, pending: 1, pass: 2, skip: 3 })[b.status]);
+    const order = { fail: 0, pending: 1, waiting: 2, pass: 3, skip: 4 };
+    const checks = [...(pr.checkList ?? [])].sort((a, b) => order[a.status] - order[b.status]);
     const count = (s) => checks.filter((c) => c.status === s).length;
-    const color = (s) => (s === "pass" ? t.ansi2 : s === "fail" ? t.ansi1 : s === "pending" ? t.ansi3 : t.dim);
     return v_flex().w_full().h(bodyH).flex_none()
       .child(h_flex().h(36).flex_none().px(12).gap(10).items_center().border_b(1).border_color(t.border).text_size(12)
         .child(div().text_color(t.ansi1).child(`${count("fail")} failing`))
         .child(div().text_color(t.ansi3).child(`${count("pending")} running`))
+        .when(count("waiting") > 0, (e) => e.child(div().text_color(t.ansi3).child(`${count("waiting")} waiting`)))
         .child(div().text_color(t.ansi2).child(`${count("pass")} passed`))
         .child(div().flex_1())
         .when(count("fail") > 0 && pr.state === "open", (e) => e.child(this.btn("pr-rerun", "Re-run failed", (cx) => this.act("Re-run failed", () => rerunFailed(pr), cx, "Re-running failed checks"), t))))
@@ -711,7 +760,7 @@ export default class PRs extends View {
           .when(!checks.length, (e) => e.child(div().p(8).text_color(t.dim).child("No checks.")))
           .children(checks.map((c, i) => h_flex().id(`ck-${i}`).h(28).flex_none().px(8).gap(8).items_center().rounded(5).text_size(12)
             .when(Boolean(c.url), (e) => e.cursor_pointer().hover((s) => s.bg(t.hover)).on_click(() => this.openUrl(c.url)))
-            .child(div().size(8).rounded(4).flex_none().bg(color(c.status)))
+            .child(this.dot(c.status, t, `ck-dot-${i}`))
             .child(div().flex_1().min_w(0).truncate().child(c.name))
             .child(div().flex_none().max_w(140).truncate().text_size(11).text_color(t.dim).child(c.group))))));
   }
