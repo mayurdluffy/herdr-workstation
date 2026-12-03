@@ -4,10 +4,13 @@
 // Sending to a busy agent (working, or waiting on a question) queues the comments: they
 // go when it stops (ws-activity sends them), or now with Send now. Move to… gives
 // comments to another agent, for one whose terminal is gone.
+// A comment on a file, Markdown or diff remembers its branch. After you switch, the ones from
+// another branch go below the rest, marked, and an agent's main button sends only this branch's.
 import { View, div } from "gpui-kit";
 import { v_flex, h_flex } from "gpui-base";
 import { theme, settings, notify, run, exec, agents, openOverlay } from "herdr";
-import { comments, removeComments, updateComments, currentAgent, agentLabel, agentStatus, send, format } from "./comments.js";
+import { comments, removeComments, updateComments, currentAgent, agentLabel, agentStatus, send, format, fromOtherBranch } from "./comments.js";
+import { currentBranch } from "./repo-sync.js";
 
 const SOURCE = { file: "File", markdown: "Markdown", diff: "Change", commit: "Commit", terminal: "Terminal", pr: "PR" };
 
@@ -60,11 +63,13 @@ export default class Comments extends View {
 
   card(c, t, mono) {
     const quote = c.quote.length > 600 ? `${c.quote.slice(0, 600)}…` : c.quote;
-    return v_flex().id(`wc-${c.id}`).p(10).gap(6).rounded(8).border_1().border_color(t.border).bg(t.surface)
+    return v_flex().id(`wc-${c.id}`).p(10).gap(6).rounded(8).border_1().border_color(fromOtherBranch(c) ? t.ansi3 + "66" : t.border).bg(t.surface)
       .child(h_flex().gap(6).items_center()
         .child(div().flex_none().px(5).rounded(4).bg(t.raised).text_size(10.5).text_color(t.accent).child(SOURCE[c.source] ?? c.source))
         .child(div().flex_1().min_w(0).truncate().text_size(11.5).text_color(t.dim).child(c.where))
         .when(Boolean(c.queued), (e) => e.child(div().flex_none().px(5).rounded(4).bg(t.raised).text_size(10.5).text_color(t.working ?? t.muted).child("queued")))
+        .when(Boolean(c.branch), (e) => e.child(div().id(`wc-br-${c.id}`).flex_none().max_w(110).truncate().px(5).rounded(4).bg(t.raised).text_size(10.5)
+          .text_color(fromOtherBranch(c) ? t.ansi3 : t.dim).tooltip(fromOtherBranch(c) ? `Written on ${c.branch}: you're on another branch, so its lines may have moved` : `Written on ${c.branch}`).child(`⎇ ${c.branch}`)))
         .child(this.small(`wc-edit-${c.id}`, "Edit", () => this.edit(c), t))
         .child(this.small(`wc-send-${c.id}`, c.queued ? "Send now" : "Send", (cx) => this.sendTo(c.agent, [c], cx, Boolean(c.queued)), t))
         .child(this.small(`wc-del-${c.id}`, "✕", () => removeComments([c.id]), t)))
@@ -77,9 +82,16 @@ export default class Comments extends View {
     const status = agentStatus(agent);
     const gone = status === null;
     const queued = list.some((c) => c.queued);
+    // After a branch switch: this branch's comments go first; the others are marked and aren't in the main button.
+    const away = list.filter(fromOtherBranch), here = list.filter((c) => !fromOtherBranch(c));
+    const mixed = away.length > 0 && here.length > 0;
+    const target = mixed ? here : list, targetQueued = target.some((c) => c.queued);
     const others = agents().filter((a) => a.address !== agent);
     const state = gone ? "terminal gone" : status === "working" ? "working" : status === "blocked" ? "needs you" : null;
-    const sendLabel = busy ? "Sending…" : queued ? "Send now" : status === "working" || status === "blocked" ? `Queue ${list.length === 1 ? "comment" : `all ${list.length}`}` : list.length === 1 ? "Send comment" : `Send all ${list.length}`;
+    const n = target.length, working = status === "working" || status === "blocked";
+    const sendLabel = busy ? "Sending…" : targetQueued ? "Send now"
+      : mixed ? `${working ? "Queue" : "Send"} ${n} for ${currentBranch() ?? "this branch"}`
+      : working ? `Queue ${n === 1 ? "comment" : `all ${n}`}` : n === 1 ? "Send comment" : `Send all ${n}`;
     return v_flex().gap(8)
       .child(h_flex().gap(6).items_center()
         .child(div().size(7).rounded(4).flex_none().bg(gone ? t.ansi1 : current ? t.accent : t.dim))
@@ -91,14 +103,17 @@ export default class Comments extends View {
           .hover((s) => s.bg(t.hover)).on_click((_e, cx) => this.moveTo(agent, a.address, list, cx))
           .child(div().flex_1().min_w(0).truncate().text_size(12).child(agentLabel(a.address)))
           .child(div().flex_none().text_size(10.5).text_color(t.dim).child(a.status))))))
-      .children(list.map((c) => this.card(c, t, mono)))
+      .children(here.map((c) => this.card(c, t, mono)))
+      .when(away.length > 0, (e) => e.child(div().text_size(11.5).text_color(t.ansi3).child(here.length ? `From other branches (${away.length})` : `All ${away.length} from other branches: their lines may have moved.`)))
+      .children(away.map((c) => this.card(c, t, mono)))
       .when(queued, (e) => e.child(div().text_size(11.5).text_color(t.dim).child("Queued: these go by themselves when the agent stops working.")))
       .child(h_flex().gap(8).items_center()
         .child(div().id(`wc-all-${agent}`).flex_1().h(30).flex().items_center().justify_center().rounded(7)
-          .when(!gone, (e) => e.cursor_pointer().bg(t.solid).text_color(t.solid_foreground).on_click((_e, cx) => this.sendTo(agent, list, cx, queued)))
+          .when(!gone, (e) => e.cursor_pointer().bg(t.solid).text_color(t.solid_foreground).on_click((_e, cx) => this.sendTo(agent, target, cx, targetQueued)))
           .when(gone, (e) => e.bg(t.raised).text_color(t.dim))
           .text_size(12.5)
           .child(gone ? "Agent gone: Move to…" : sendLabel))
+        .when(mixed, (e) => e.child(this.small(`wc-sendall-${agent}`, `All ${list.length}`, (cx) => this.sendTo(agent, list, cx, queued), t)))
         .child(this.small(`wc-copy-${agent}`, "Copy", (cx) => this.copy(list, cx), t))
         .child(this.small(`wc-clear-${agent}`, "Clear", () => removeComments(list.map((c) => c.id)), t)));
   }

@@ -109,6 +109,8 @@ If an agent's terminal is gone, **Move to…** gives its comments to another age
   first, up to 30 each: the title the agent or you gave it, else its first prompt. Type to filter;
   click one (or ↑/↓ and Enter) to resume it in a new tab in its space (`claude --resume` / `codex
   resume`). A Claude Code session that's running now says **running** and isn't opened twice.
+- **Branch** (status bar): click the branch to check out another, as in VS Code: a search over branches, remote branches and tags (the current one marked), plus Create new branch…, Create new branch from… and Checkout detached…. It works in the focused terminal's repository, with or without the Changes panel open.
+  **One repository, every panel**: when the branch changes (from here, the Changes panel, or a terminal) or a pull, commit or checkout finishes, Files, Changes, Graph, PRs, Comments and the status bar reload at once. **PRs** (This repo) shows only the checked-out branch's pull requests and opens its PR when there's exactly one; the `⎇ branch` chip turns that off. **Comments** remember the branch a file, Markdown or diff comment was written on: after you switch, the ones from another branch go below, marked, and an agent's main button sends only this branch's (**All** sends everything).
 - **Activity** (status bar): the Dock badge counts agents that need you or finished while you weren't
   looking; **Next** goes to the one that needs you most. While Herdr isn't in front, an agent that needs
   you or finishes posts a system notification; the bell turns those off (Herdr's own sounds and toasts

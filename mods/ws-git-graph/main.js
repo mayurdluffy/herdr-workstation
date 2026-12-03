@@ -13,6 +13,7 @@ import { v_flex, h_flex, InputState, Input } from "gpui-base";
 import { exec, theme, props, focused, panes, spaces, agents, settings, notify, window, openOverlay, appHome, writeTextFile, watchFolder, layout } from "herdr";
 import { layoutLanes, graphSvg } from "./lanes.js";
 import { markWords } from "./diff-words.js";
+import { watchChanges } from "./repo-sync.js";
 
 const SEP = "\x1f";
 const LIMIT = 400;
@@ -110,6 +111,7 @@ export default class GitGraph extends View {
     this.find = InputState.new({ placeholder: "Find commits: message, author, hash, branch" });
     this.find.on("change", (_e, cx) => cx.notify());
     this.refresh(cx);
+    watchChanges(cx, (cx) => { if (this.shown() && this.root) this.refresh(cx); }); // a checkout, pull or commit elsewhere
     // Remote repositories (no watch there) every 4s; local ones as a fallback every 30s.
     cx.timer.every(4000, (cx) => { if (this.on || !this.watching || Date.now() - this.polledAt > 30000) this.poll(cx); });
     // A reload or crash skips close(): sweep graph files no copy has drawn for a day.

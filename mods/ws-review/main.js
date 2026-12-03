@@ -17,6 +17,7 @@ import { exec, theme, settings, focused, panes, spaces, agents, layout, window, 
 import { REQUEST, CLAIM, LOG, MENU, post, view, openDialog, moreMenu, commitMenu, menuSize, commitOptions, planCommit, pushSteps } from "./git-actions.js";
 import { markWords, sideBySide, parseDiff } from "./diff-words.js";
 import { MergeEditor, CURRENT } from "./merge-editor.js";
+import { announceChange, watchChanges } from "./repo-sync.js";
 export { parseDiff };
 
 const READ = ["--no-optional-locks", "-c", "core.fsmonitor=false", "-c", "color.ui=never"];
@@ -211,6 +212,7 @@ export default class Review extends View {
     this.message.on("submit", (e, cx) => { if (e.secondary) this.commit("commit", cx); });
     this.refresh(cx);
     cx.timer.every(3000, (cx) => { this.pump(cx); if (this.visible()) this.refresh(cx); });
+    watchChanges(cx, (cx) => { if (this.visible()) this.refresh(cx); }); // WS: a checkout elsewhere
     // Key commands ("ws-review:<command>"): resolve (the first file in conflict, in the merge editor),
     // merge-next|prev|current|incoming|reset|complete (the merge editor's), continue / abort a merge,
     // rebase, cherry-pick or revert.
@@ -418,6 +420,7 @@ export default class Review extends View {
     } finally {
       this.op = null; this.key = null; this.diff = null;
       this.refresh(cx);
+      announceChange(); // WS: the other panels reload now
       cx.notify();
     }
   }

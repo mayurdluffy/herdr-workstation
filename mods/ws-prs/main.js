@@ -17,6 +17,7 @@ import { exec, theme, settings, focused, panes, spaces, layout, window, notify, 
 import { parseRemote, listRepo, listMine, detail, comment, review, reply, resolve, merge, setOpen, setDraft, rerunFailed, checkout } from "./forge.js";
 import { parseDiff, markWords } from "./diff-words.js";
 import { addComment, currentAgent, send, agentLabel } from "./comments.js";
+import { repoHead, currentBranch, watchBranch } from "./repo-sync.js";
 
 const WAITING = "ws.prs.waiting";
 const ROW = 20;
@@ -77,6 +78,8 @@ export default class PRs extends View {
     this.whereFor = null;     // the folder `where` was found for
     this.scope = localStorage.getItem("ws-prs.scope") ?? "repo"; // "repo" | "review" | "mine"
     this.state = "open";      // "open" | "closed"
+    this.byBranch = localStorage.getItem("ws-prs.byBranch") !== "0"; // This repo: only the checked-out branch's PRs
+    this.autoKey = null;      // the repo and branch whose PR was opened by itself (once each)
     this.list = []; this.listKey = null; this.listAt = 0; this.listError = null; this.loadingList = false;
     this.pr = null;           // the PR whose page shows (a Detail once loaded)
     this.diffs = new Map();
@@ -110,13 +113,14 @@ export default class PRs extends View {
         await cx.sleep(1);
         if (["repo", "review", "mine"].includes(c)) { this.pr = null; this.setScope(c, cx); }
         else if (c === "open" || c === "closed") { this.pr = null; this.setState(c, cx); }
-        else if (c === "first" && this.list[0]) this.open(this.list[0], cx);
+        else if (c === "first" && this.shownList()[0]) this.open(this.shownList()[0], cx);
         else if (c === "back" && this.pr) this.back(cx);
         else if (["conversation", "files", "checks"].includes(c) && this.pr) { this.tab = c; this.range = null; this.compose = null; }
         cx.notify();
       }
     });
     cx.timer.every(5000, (cx) => this.tick(cx));
+    watchBranch(cx, (cx) => this.onBranch(cx));
     this.tick(cx);
     this.countWaiting(cx);
     cx.timer.every(300000, (cx) => this.countWaiting(cx));
@@ -158,6 +162,51 @@ export default class PRs extends View {
     this.whereFor = `${on ?? ""}:${cwd}`;
     this.where = where;
     return where;
+  }
+
+  // ---------- the checked-out branch ----------
+
+  /** The branch the focused terminal is on, when it is in the repository the list is of. */
+  branchNow() {
+    const h = repoHead(), w = this.where;
+    return h && w && h.root === w.root && (h.on ?? null) === (w.on ?? null) ? currentBranch() : null;
+  }
+
+  /** Whether the list is narrowed to the checked-out branch's PRs. */
+  filtering() { return this.scope === "repo" && this.byBranch && Boolean(this.branchNow()); }
+
+  shownList() {
+    const b = this.filtering() ? this.branchNow() : null;
+    return b ? this.list.filter((p) => p.head === b) : this.list;
+  }
+
+  setByBranch(on, cx) {
+    this.byBranch = on; localStorage.setItem("ws-prs.byBranch", on ? "1" : "0");
+    this.autoKey = null;
+    this.autoOpen(cx);
+    cx.notify();
+  }
+
+  /** On a branch with exactly one PR, shows it (once per branch: "‹ All" stays all). */
+  autoOpen(cx) {
+    const b = this.branchNow();
+    if (!this.filtering() || this.pr || !this.shown() || this.loadingList || !b) return;
+    const key = `${this.where.root}|${b}`;
+    if (this.autoKey === key) return;
+    const hit = this.list.filter((p) => p.head === b);
+    if (hit.length !== 1) return;
+    this.autoKey = key;
+    this.open(hit[0], cx);
+  }
+
+  /** The checkout changed: a PR page of another branch gives way to this branch's. */
+  onBranch(cx) {
+    this.autoKey = null;
+    if (this.filtering() && this.pr && this.pr.head !== this.branchNow()) {
+      this.pr = null; this.sheet = null; this.compose = null; this.replying = null; this.range = null;
+    }
+    this.autoOpen(cx);
+    cx.notify();
   }
 
   tick(cx) {
@@ -204,6 +253,7 @@ export default class PRs extends View {
         this.listError = String(e?.message ?? e); this.list = [];
       } finally {
         this.listKey = key; this.listAt = Date.now(); this.loadingList = false;
+        this.autoOpen(cx);
         cx.notify();
       }
     });
@@ -431,6 +481,10 @@ export default class PRs extends View {
         .child(this.chip("pr-review", `To review${shared(WAITING) ? ` ${shared(WAITING)}` : ""}`, this.scope === "review", (cx) => this.setScope("review", cx), t))
         .child(this.chip("pr-mine", "Mine", this.scope === "mine", (cx) => this.setScope("mine", cx), t))
         .child(div().flex_1())
+        .when(this.scope === "repo" && Boolean(this.branchNow()), (e) => e.child(div().id("pr-branch").h(22).px(8).max_w(130).flex().flex_none().items_center().rounded(6).text_size(11.5).cursor_pointer()
+          .bg(this.byBranch ? t.selected : t.background).text_color(this.byBranch ? t.foreground : t.muted).hover((s) => s.bg(t.hover))
+          .tooltip(this.byBranch ? "Showing this branch's pull requests: click for the whole repository" : "Click to show only this branch's pull requests")
+          .on_click((_e, cx) => this.setByBranch(!this.byBranch, cx)).child(div().truncate().child(`⎇ ${this.branchNow()}`))))
         .child(this.chip("pr-open", "Open", this.state === "open", (cx) => this.setState("open", cx), t))
         .child(this.chip("pr-closed", "Closed", this.state === "closed", (cx) => this.setState("closed", cx), t)));
     const row = (pr, i) => v_flex().id(`pr-${i}`).px(12).py(7).gap(3).flex_none().border_b(1).border_color(t.border).cursor_pointer()
@@ -447,13 +501,16 @@ export default class PRs extends View {
         .child(div().flex_1())
         .when(pr.state !== "open" || pr.draft, (e) => e.child(this.stateBadge(pr, t)))
         .child(this.reviewText(pr, t) ?? div()));
-    const empty = this.listError ?? (this.loadingList ? "Loading…" : this.state === "open" ? "No open pull requests here." : "No closed pull requests here.");
+    const shown = this.shownList();
+    const empty = this.listError ?? (this.loadingList ? "Loading…"
+      : this.filtering() ? `No ${this.state} pull request for ${this.branchNow()}. Click ⎇ ${this.branchNow()} above to see the whole repository.`
+      : this.state === "open" ? "No open pull requests here." : "No closed pull requests here.");
     return v_flex().size_full().min_h(0)
       .child(head)
       .child(div().id("pr-list").w_full().h(Math.max(0, this.height - 75)).flex_none().overflow_y_scrollbar()
         .child(v_flex().w_full()
-          .when(this.list.length === 0, (e) => e.child(div().p(14).text_size(12.5).text_color(this.listError ? t.ansi1 : t.dim).whitespace_normal().child(empty)))
-          .children(this.list.map(row))));
+          .when(shown.length === 0, (e) => e.child(div().p(14).text_size(12.5).text_color(this.listError ? t.ansi1 : t.dim).whitespace_normal().child(empty)))
+          .children(shown.map(row))));
   }
 
   header(pr, t) {

@@ -10,6 +10,7 @@ import { fileIcon } from "./file-icon.js";
 import { writeFile } from "./write-file.js";
 import { matcher, ranges } from "./matcher.js";
 import { lineChanges } from "./git-changes.js";
+import { watchChanges } from "./repo-sync.js"; // WS
 
 // WS: the agent comments go to, and line numbers of an offset range in a text.
 function tabAgent() {
@@ -157,6 +158,7 @@ export default class Files extends View {
     this.entries = new Map(); this.folders = new Set(); this.pending = new Set(); this.marks = {};
     this.refresh(cx);
     cx.timer.every(500, cx => this.refreshIfDue(cx));
+    watchChanges(cx, cx => { if (this.context) { this.context.catchUp = true; this.refreshIfDue(cx); } }); // WS: a checkout elsewhere
   }
 
   refreshIfDue(cx) {

@@ -2,12 +2,14 @@
 // The comment tray: one list, kept in shared state, read and written by every
 // workstation mod. A comment belongs to the agent it will be sent to.
 import { shared, setShared, agents, focused, exec } from "herdr";
+import { repoHead } from "./repo-sync.js";
 
 const KEY = "ws.comments";
 
 /**
  * `queued`: waiting for its agent to stop working (ws-activity sends it then).
- * @typedef {{ id: string, agent: string, source: string, where: string, quote: string, note: string, at: number, queued?: boolean }} Comment
+ * `repo` and `branch`: the repository and branch it was written on (not for a PR's comments).
+ * @typedef {{ id: string, agent: string, source: string, where: string, quote: string, note: string, at: number, queued?: boolean, repo?: string, branch?: string }} Comment
  */
 
 /** @returns {Comment[]} */
@@ -23,9 +25,20 @@ function save(list) {
 
 /** @param {Omit<Comment, "id" | "at">} c */
 export function addComment(c) {
-  const item = { ...c, id: `${Date.now().toString(36)}${Math.random().toString(36).slice(2, 6)}`, at: Date.now() };
+  const head = repoHead();
+  const tag = c.source !== "pr" && head ? { repo: head.root, branch: head.branch } : {};
+  const item = { ...c, ...tag, id: `${Date.now().toString(36)}${Math.random().toString(36).slice(2, 6)}`, at: Date.now() };
   save([...comments(), item]);
   return item;
+}
+
+/** Sources whose lines or hunks belong to a branch's code (a commit, a terminal or a PR stands on its own). */
+const BRANCH_BOUND = new Set(["file", "markdown", "diff"]);
+
+/** Written on another branch of the repository now in focus: its lines may not be there any more. @param {Comment} c */
+export function fromOtherBranch(c) {
+  const head = repoHead();
+  return Boolean(head && c.branch && BRANCH_BOUND.has(c.source) && c.repo === head.root && c.branch !== head.branch);
 }
 
 export function removeComments(ids) {
