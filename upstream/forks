@@ -7,3 +7,4 @@ ws-pane pane
 ws-spaces spaces
 ws-picker picker
 ws-chrome workspace-chrome
+ws-status workspace-status

@@ -1,0 +1,99 @@
+// Workstation status bar, left half: Herdr's shipped `workspace-status` (Apache-2.0). Only the
+// parts marked WS: differ: the branch is a button that opens the Checkout dialog (ws-git), as
+// VS Code's status bar does: switch to a branch or tag, or create one.
+import { View, div, svg } from "gpui-kit";
+import { h_flex } from "gpui-base";
+import { spaces, agents, theme, run, window, keys, focused, panes, exec, openOverlay, notify, checking } from "herdr";
+import { setRepoHead, announceChange, changedAt, watchChanges } from "./repo-sync.js";
+
+// WS: the width ws-git gives its "pick" dialogs (lib/git-actions.js SIZES.pick).
+const PICK_WIDTH = 600;
+
+export default class WorkspaceStatus extends View {
+  // WS: the folder of the terminal in focus (else the space's), and the machine it is on.
+  location() {
+    const space = spaces().find((s) => s.active), f = focused();
+    const pane = f?.pane ? panes().find((p) => p.pane === f.pane) : null;
+    return { cwd: (pane?.terminal ? pane.cwd : null) ?? (f?.terminal ? f.cwd : null) ?? space?.folder ?? null, on: space?.machine ?? null };
+  }
+
+  // WS: Herdr's own branch (space.branch) follows a terminal slowly, so after a checkout the bar
+  // kept the old name. This reads it from git: the branch, or "detached @ hash". It also tells the
+  // other panels where the focused terminal is (repo-sync), and when its branch changed.
+  init(_props, cx) {
+    this.branch = undefined; // undefined: not read yet; null: not a repository
+    this.seen = "";
+    this.was = null;         // { where, branch } at the last read
+    if (checking()) return;
+    this.poll(cx);
+    cx.timer.every(1500, (cx) => this.poll(cx));
+    watchChanges(cx, (cx) => this.poll(cx));
+  }
+
+  poll(cx) {
+    if (this.polling) { this.again = true; return; }
+    const { cwd, on } = this.location();
+    if (!cwd) return;
+    this.polling = true;
+    cx.spawn(async (cx) => {
+      try {
+        const script = 'r=$(git rev-parse --show-toplevel) || exit 1; b=$(git symbolic-ref --short -q HEAD) || b="detached @ $(git rev-parse --short HEAD)"; printf "%s\\n%s\\n" "$r" "$b"';
+        const r = await exec("sh", ["-c", script], { cwd, on, timeout: 5000 }).catch(() => null);
+        const [root, name] = r && r.code === 0 ? r.stdout.split("\n") : [];
+        this.branch = root && name ? name : null;
+        setRepoHead(this.branch ? { root, on, branch: name } : null);
+        const where = `${on ?? ""}|${root ?? ""}`;
+        // The branch changed in the repository we were already looking at (a terminal did it, or a
+        // dialog that has told them already: then there's nothing to add).
+        if (this.was && this.was.where === where && this.was.branch !== this.branch && Date.now() - changedAt() > 3000) announceChange();
+        this.was = { where, branch: this.branch };
+        const key = `${cwd}\n${on}\n${this.branch}`;
+        if (key !== this.seen) { this.seen = key; cx.notify(); }
+      } finally {
+        this.polling = false;
+        if (this.again) { this.again = false; this.poll(cx); }
+      }
+    });
+  }
+
+  // WS: opens ws-git's checkout dialog for the repository of the terminal in focus. No Changes
+  // panel needs to be open, so the dialog runs the git steps itself (`run`).
+  async checkout() {
+    const { cwd, on } = this.location();
+    if (!cwd) return;
+    const r = await exec("git", ["rev-parse", "--show-toplevel", "--abbrev-ref", "HEAD"], { cwd, on }).catch(() => null);
+    const [root, head] = (r?.stdout ?? "").split("\n");
+    if (r?.code !== 0 || !root) { notify({ title: "Checkout", body: "This terminal isn't in a git repository.", level: "warning" }); return; }
+    const ctx = { root, on, branch: head && head !== "HEAD" ? head : null, upstream: null, ahead: 0, behind: 0, remotes: [], staged: 0, changes: 0, message: "", view: { mode: "list", sort: "path" } };
+    openOverlay({ mod: "ws-git", kind: "dialog", width: PICK_WIDTH, props: { mode: "dialog", flow: "checkout", ctx, run: true } });
+  }
+
+  // The palette key as actually bound, not a hardcoded one; without a
+  // binding the hint stays useful ("commands") instead of lying.
+  hint(t) {
+    const mac = window()?.platform === "macos";
+    const mod = { cmd: mac ? "⌘" : "Ctrl+", ctrl: mac ? "⌃" : "Ctrl+", shift: mac ? "⇧" : "Shift+", alt: mac ? "⌥" : "Alt+", option: mac ? "⌥" : "Alt+" };
+    const b = keys().find((k) => k.section === "global" && k.action === "app.palette");
+    const parts = b && b.keys.endsWith("--") ? [...b.keys.slice(0, -2).split("-"), "-"] : b?.keys.split("-");
+    const key = parts && parts.map((p) => mod[p.toLowerCase()] ?? p.toUpperCase()).join("");
+    return key ? `${key}  commands` : "commands";
+  }
+
+  render() {
+    const t = theme();
+    const space = spaces().find(s => s.active);
+    const branch = this.branch === undefined ? space?.branch : this.branch; // WS: git's own answer
+    const list = agents();
+    const needs = list.filter(a => a.status === "blocked").length;
+    const label = (icon, text) => h_flex().gap(6).items_center().child(svg(`mods/workspace-chrome/${icon}.svg`).size(13)).child(text);
+    return h_flex().size_full().px(14).gap(16).items_center().bg(t.chrome).border_t(1).border_color(t.border).text_size(11.8).text_color(t.muted)
+      .child(label(space?.machine ? "server" : "monitor", space?.machine ?? "This computer"))
+      // WS: the branch opens Checkout.
+      .when(Boolean(branch), el => el.child(h_flex().id("branch").px(6).py(2).rounded(4).cursor_pointer().tooltip("Checkout to…")
+        .hover(s => s.bg(t.hover).text_color(t.foreground)).on_click(() => this.checkout()).child(label("branch", branch))))
+      .child(h_flex().gap(6).items_center().child(div().size(6).rounded(3).bg(t.dim)).child(`${list.length} ${list.length === 1 ? "agent" : "agents"}`)
+        .when(needs > 0, el => el.child(div().text_color(t.blocked).child(`· ${needs} ${needs === 1 ? "needs" : "need"} you`))))
+      .child(div().flex_1())
+      .child(div().id("palette").text_color(t.dim).on_click(() => run("app.palette")).child(this.hint(t)));
+  }
+}

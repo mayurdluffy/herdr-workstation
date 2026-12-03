@@ -3,11 +3,13 @@
 //   { mode: "menu", menu: "more" | "commit", ctx, side }  a popup: the "…" menu with its
 //     submenus (they open toward `side`), or the Commit button's drop-down;
 //   { mode: "dialog", flow, ctx, ... }  the questions one action needs (a name, a branch,
-//     a yes), then hands the git steps to the panel, which runs them (see lib/git-actions.js).
+//     a yes), then hands the git steps to the panel, which runs them (see lib/git-actions.js),
+//     or runs them itself when opened with `run` (the status bar's branch: no panel is open).
 // A menu item that needs no answers is handed over straight from the menu.
 import { View, div, svg } from "gpui-kit";
 import { v_flex, h_flex, InputState, Input, ScrollHandle } from "gpui-base";
 import { exec, props, closeOverlay, theme, notify, settings, pickFolder, shared, setShared } from "herdr";
+import { announceChange } from "./repo-sync.js";
 import {
   LOG, MENU, ITEM_H, SEP_H, PAD, MAIN_W, SUB_W, GAP, moreMenu, commitMenu, menuSize, tops, columnHeight,
   commitOptions, planCommit, pushSteps, post, setView, view, openDialog,
@@ -64,6 +66,40 @@ function badRef(name, what = "branch") {
   if (!name) return `Give the ${what} a name`;
   if (/[~^:?*[\\\x00-\x20\x7f]|\.\.|@\{|\/\/|^[-/.]|[/.]$|\.lock$/.test(name)) return `"${name}" isn't a valid ${what} name`;
   return null;
+}
+
+const quote = (a) => (/^[\w@%+=:,./-]+$/.test(a) ? a : `'${a.replace(/'/g, "'\\''")}'`);
+
+/** The lines of git's output worth a notification: its errors, not its hints. */
+function summary(text) {
+  const lines = text.split("\n").map((l) => l.trim()).filter((l) => l && !l.startsWith("hint:"));
+  return lines.slice(-6).join("\n").slice(0, 400) || "git failed";
+}
+
+/**
+ * Runs a request's steps in order, as the Changes panel does (same Git Output log), stopping at the
+ * first failure: that asks `onError`'s question, or says what failed. Returns whether it all ran.
+ */
+async function runRequest(ui, req) {
+  try { return await runSteps(ui, req); } finally { announceChange(); } // Files, Changes, Graph… reload now
+}
+
+async function runSteps(ui, req) {
+  for (const step of req.steps) {
+    const { args, cwd, timeout } = Array.isArray(step) ? { args: step, cwd: undefined, timeout: undefined } : step;
+    const started = Date.now();
+    const r = await exec("env", ["GIT_TERMINAL_PROMPT=0", "git", "-c", "color.ui=never", ...args], { cwd: cwd ?? req.cwd ?? undefined, on: req.on, timeout: timeout ?? 180000 })
+      .catch((e) => ({ code: -1, stdout: "", stderr: String(e?.message ?? e) }));
+    const text = `${r.stdout ?? ""}${r.stderr ?? ""}`;
+    const list = shared(LOG);
+    setShared(LOG, [...(Array.isArray(list) ? list : []), { at: Date.now(), args: args.map(quote).join(" "), code: r.code, ms: Date.now() - started, out: text.length > 4000 ? `${text.slice(0, 4000)}\n…` : text }].slice(-150));
+    if (r.code === 0) continue;
+    const retry = req.onError?.find((h) => text.includes(h.match));
+    if (retry) { await ui.confirm(retry.confirm); return runSteps(ui, retry.request); }
+    notify({ title: `${req.title} failed`, body: summary(text), level: "error" });
+    return false;
+  }
+  return true;
 }
 
 function request(ctx, title, steps, extra = {}) {
@@ -167,7 +203,7 @@ const FLOWS = {
           { icon: "plus", label: "Create new branch...", value: { create: true } },
           { icon: "plus", label: "Create new branch from...", value: { createFrom: true } },
           { icon: "commit", label: "Checkout detached...", value: { detached: true } },
-          ...(await refs(ctx)).filter((r) => !(r.kind === "local" && r.name === ctx.branch)).map((r) => ({ ...refItem(r), value: r })),
+          ...(await refs(ctx)).map((r) => ({ ...refItem(r), ...(r.kind === "local" && r.name === ctx.branch ? { label: `${r.name} (current)` } : {}), value: r })),
         ],
       });
       if (pick.create) return createBranch(ui, ctx, null);
@@ -512,8 +548,10 @@ export default class Git extends View {
     cx.spawn(async (cx) => {
       if (!flow) return this.close();
       try {
-        const req = await flow.run(this.ui(cx), this.ctx, p);
-        if (req) post(req);
+        const ui = this.ui(cx);
+        const req = await flow.run(ui, this.ctx, p);
+        if (req && p.run) { this.note = `${req.title}…`; cx.notify(); await runRequest(ui, req); }
+        else if (req) post(req);
         this.close();
       } catch (e) {
         this.close();

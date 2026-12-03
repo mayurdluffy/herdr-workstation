@@ -15,6 +15,7 @@ copy() { # lib file, mods...
   done
 }
 copy comments.js ws-comment ws-comments ws-activity ws-prs
+copy repo-sync.js ws-comment ws-comments ws-activity ws-prs ws-status ws-git ws-review ws-git-graph ws-files
 copy git-actions.js ws-review ws-git
 copy space-look.js ws-spaces ws-picker ws-history
 copy diff-words.js ws-review ws-git-graph ws-prs
