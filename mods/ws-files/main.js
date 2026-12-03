@@ -5,7 +5,7 @@
 // A lazy file browser for the focused pane's folder, with bounded previews.
 import { View, div, svg } from "gpui-kit";
 import { v_flex, h_flex, Editor, EditorState, TextView, InputState, Input, v_virtual_list, VirtualListScrollHandle, Scrollbar } from "gpui-base";
-import { spaces, panes, focused, exec, readTextFile, watchFolder, theme, settings, window, agents, openOverlay, notify, run, shared, setShared } from "herdr";
+import { spaces, panes, focused, exec, readTextFile, watchFolder, theme, settings, window, agents, openOverlay, notify, run, shared, setShared, props } from "herdr";
 import { fileIcon } from "./file-icon.js";
 import { writeFile } from "./write-file.js";
 import { matcher, ranges } from "./matcher.js";
@@ -71,6 +71,7 @@ function location() {
   return { cwd: pane?.cwd || f?.cwd || space?.folder, on, space: space?.id };
 }
 const key = () => JSON.stringify(location());
+const under = (root, path) => `${root.endsWith("/") ? root : root + "/"}${path}`;
 const LANG = { ts: "js", tsx: "js", mts: "js", cts: "js", jsx: "js", mjs: "js", toml: "yaml", jsonc: "json", svelte: "html", vue: "html" };
 const PER_FOLDER = 500, TOTAL = 5000;
 const MAX_TEXT = 400000; // WS: longer files open truncated, and read-only
@@ -117,7 +118,7 @@ async function directory(path, on) {
     const result = JSON.parse(r.stdout || "[]");
     return Array.isArray(result) ? result : [result];
   };
-  if (!on && window()?.platform === "windows") return windowsDirectory();
+  if (!on && window()?.platform === "windows" && !settings()?.wsl) return windowsDirectory();
   const script = 'n=0; for p in "$1"/* "$1"/.[!.]* "$1"/..?*; do [ -e "$p" ] || [ -L "$p" ] || continue; name=${p##*/}; [ "$name" = .git ] && continue; if [ -d "$p" ]; then kind=d; else kind=f; fi; printf "%s\\0%s\\0" "$kind" "$name"; n=$((n+1)); [ "$n" -gt 500 ] && break; done; test -d "$1"';
   let r;
   try { r = await exec("sh", ["-c", script, "files", path], { on }); }
@@ -199,7 +200,7 @@ export default class Files extends View {
 
   async loadFolder(path, context) {
     const { on, cwd: root } = context;
-    const entries = await directory(path ? `${root}/${path}` : root, on);
+    const entries = await directory(path ? under(root, path) : root, on);
     if (!this.current(context) || (path && !this.folders.has(path))) return;
     const used = [...this.entries.entries()].filter(([p]) => p !== path).reduce((n, [, e]) => n + e.length, 0);
     this.entries.set(path, entries.slice(0, Math.max(0, Math.min(PER_FOLDER, TOTAL - used))).sort((a, b) => Number(b.dir) - Number(a.dir) || a.name.localeCompare(b.name)));
@@ -267,7 +268,7 @@ export default class Files extends View {
             const xy = entry.slice(0, 2);
             // WS: a conflict (UU, AA, DD, AU, UA, DU, UD) is U before anything else, as in Changes.
             const conflict = xy.includes("U") || xy === "AA" || xy === "DD";
-            marks[`${root}/${entry.slice(3)}`] = conflict ? "U" : xy === "??" || xy.includes("A") ? "A" : xy.includes("D") ? "D" : "M";
+            marks[under(root, entry.slice(3))] = conflict ? "U" : xy === "??" || xy.includes("A") ? "A" : xy.includes("D") ? "D" : "M";
           }
         } else {
           context.watchAt = Date.now();
@@ -321,7 +322,7 @@ export default class Files extends View {
     const context = this.context, root = this.root, on = this.on;
     cx.spawn(async cx => {
       try {
-        const text = await readTextFile(`${root}/${path}`, { on });
+        const text = await readTextFile(under(root, path), { on });
         if (this.file !== path || !this.current(context)) return;
         if (text === null) { this.fileError = "This file is no longer available"; return; }
         if (text.includes("\0")) { this.fileError = "Binary file · no text preview"; return; }
@@ -647,7 +648,7 @@ export default class Files extends View {
   }
 
   // WS: editing. A file is dirty while the editor's text differs from what was read from disk.
-  draftKey(path) { return JSON.stringify([this.on, `${this.root}/${path}`]); }
+  draftKey(path) { return JSON.stringify([this.on, under(this.root, path)]); }
   dirty() { return Boolean(this.code) && !this.truncated && this.text !== null && this.text !== this.disk; }
   draftFor(path) { return this.drafts.has(this.draftKey(path)); }
 
@@ -661,7 +662,7 @@ export default class Files extends View {
   save(cx, overwrite = false) {
     if (!this.code || this.truncated || this.saving || (!overwrite && !this.dirty())) return;
     const code = this.code, file = this.file, fileKey = this.fileKey, context = this.context;
-    const path = `${this.root}/${file}`, on = this.on, value = this.text;
+    const path = under(this.root, file), on = this.on, value = this.text;
     this.saving = true; cx.notify();
     cx.spawn(async cx => {
       try {
@@ -686,7 +687,7 @@ export default class Files extends View {
     const code = this.code, file = this.file;
     if (!code || this.truncated) return;
     cx.spawn(async cx => {
-      const text = await readTextFile(`${this.root}/${file}`, { on: this.on }).catch(() => null);
+      const text = await readTextFile(under(this.root, file), { on: this.on }).catch(() => null);
       if (this.code !== code) return;
       if (text === null || text.includes("\0") || text.length > MAX_TEXT) { this.drafts.delete(this.fileKey); this.show(file, cx); return; }
       this.disk = text; this.text = text; this.conflict = false; this.drafts.delete(this.fileKey);
@@ -700,7 +701,7 @@ export default class Files extends View {
   async syncOpen(context) {
     const code = this.code, file = this.file;
     if (!code || this.truncated || this.saving || this.dirty()) return;
-    const text = await readTextFile(`${this.root}/${file}`, { on: this.on }).catch(() => undefined);
+    const text = await readTextFile(under(this.root, file), { on: this.on }).catch(() => undefined);
     if (this.code !== code || !this.current(context) || this.saving || this.dirty()) return;
     if (typeof text !== "string" || text === this.disk || text.includes("\0") || text.length > MAX_TEXT) return;
     this.disk = text; this.text = text;
@@ -982,7 +983,7 @@ export default class Files extends View {
   }
 
   annotate(cx) {
-    const agent = tabAgent(), file = `${this.root}/${this.file}`;
+    const agent = tabAgent(), file = under(this.root, this.file);
     cx.spawn(async (_cx) => {
       const r = await exec("plannotator-tui", ["hc", "open", file, ...(agent ? ["--terminal", agent.address] : [])], { timeout: 60000 }).catch((e) => ({ code: 127, stderr: String(e) }));
       if (r.code !== 0) notify({ title: "Annotate", body: String(r.stderr).trim().slice(0, 200) || "plannotator-tui failed", level: "error" });
@@ -1000,7 +1001,7 @@ export default class Files extends View {
     for (const entry of this.entries.get(prefix) ?? []) {
       if (out.length >= TOTAL) break;
       const path = prefix ? `${prefix}/${entry.name}` : entry.name, open = this.folders.has(path);
-      const mark = entry.dir ? this.folderMarks?.[`${this.root}/${path}`] : this.marks[`${this.root}/${path}`]; // WS: folders too
+      const mark = entry.dir ? this.folderMarks?.[under(this.root, path)] : this.marks[under(this.root, path)]; // WS: folders too
       const draft = !entry.dir && this.draftFor(path); // WS: unsaved edits
       out.push(h_flex().id(`file-${path}`).h(28).flex_none().pl(8 + depth * 18).pr(8).gap(7).items_center().rounded(7).cursor_pointer()
         .when(entry.dir && path === this.target, el => el.bg(t.selected)).hover(s => s.bg(t.hover))
@@ -1041,11 +1042,15 @@ export default class Files extends View {
     this.openAsked(cx); // WS
     const t = theme();
     const font = this.code ? settings() : null;
-    return v_flex().id("files").size_full().min_h(0).rounded(10).overflow_hidden().bg(t.background).border_1().border_color(t.border).text_color(t.foreground).text_size(13)
-      .child(h_flex().h(42).flex_none().px(14).gap(8).items_center().border_b(1).border_color(t.border)
+    const bare = props()?.bare === true;
+    return v_flex().id("files").size_full().min_h(0).overflow_hidden().text_color(t.foreground).text_size(13)
+      .when(!bare, el => el.rounded(10).bg(t.background).border_1().border_color(t.border))
+      .child(h_flex().h(bare ? 32 : 42).flex_none().px(14).gap(8).items_center()
+        .when(bare, el => el.text_size(12.5))
+        .when(!bare, el => el.border_b(1).border_color(t.border))
         .when(Boolean(this.file), el => el.child(div().id("files-back").w(20).cursor_pointer().text_color(t.muted).on_click((_e, cx) => { this.show(null); cx.notify(); }).child("←")))
-        .child(div().font_semibold().child("Files"))
-        .child(div().flex_1().min_w(0).truncate().text_right().text_size(12).text_color(t.dim).child(this.file ? (this.dirty() ? `● ${this.file}` : this.file) : "")) // WS: no folder name over the tree
+        .child((bare ? div().font_medium() : div().font_semibold()).child("Files"))
+        .child(div().flex_1().min_w(0).truncate().text_right().text_size(bare ? 12.5 : 12).text_color(t.dim).child(this.file ? (this.dirty() ? `● ${this.file}` : this.file) : "")) // WS: no folder name over the tree
         // WS: New File / New Folder, in the folder last clicked.
         .when(!this.file && Boolean(this.root), el => el.child(h_flex().flex_none().gap(0).items_center()
           .child(this.iconButton("files-new-file", "new-file", (cx) => this.startCreate("file", cx), t).tooltip("New File"))
@@ -1067,7 +1072,7 @@ export default class Files extends View {
         .child(this.wsButton("wf-comment", "Comment", () => this.comment(), t))
         .when(isMarkdown(this.file), el => el
           .child(this.wsButton("wf-annotate", "Annotate", (cx) => this.annotate(cx), t))
-          .child(this.wsButton("wf-beside", "Open beside", () => run("pane.split", { direction: "right", mod: "ws-md-preview", props: { file: `${this.root}/${this.file}` } }), t)))))
+          .child(this.wsButton("wf-beside", "Open beside", () => run("pane.split", { direction: "right", mod: "ws-md-preview", props: { file: under(this.root, this.file) } }), t)))))
       // WS: the file changed on disk under unsaved edits.
       .when(this.conflict && Boolean(this.code), el => el.child(h_flex().flex_none().px(12).py(6).gap(6).items_center().border_b(1).border_color(t.border).bg(t.selected)
         .child(div().flex_1().min_w(0).text_size(12).child("This file changed on disk since you opened it."))
