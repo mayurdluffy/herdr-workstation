@@ -177,6 +177,13 @@
                       "content": {
                         "mod": "ws-prs"
                       }
+                    },
+                    {
+                      "id": "ws-board",
+                      "type": "block",
+                      "content": {
+                        "mod": "ws-board"
+                      }
                     }
                   ]
                 }

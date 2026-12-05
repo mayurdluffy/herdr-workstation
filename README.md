@@ -25,7 +25,7 @@ Uninstall: `bash ~/.local/share/herdr-workstation/uninstall.sh` (it also clears 
 
 ## What you get
 
-The tab bar has five panels: **Files**, **Changes**, **Graph**, **PRs** and **Comments**
+The tab bar has six panels: **Files**, **Changes**, **Graph**, **PRs**, **Board** and **Comments**
 (our Changes, Source Control with Stage/Unstage, replaces Herdr's own). Each remembers, per space, whether it was open.
 
 ### Comment on anything, send it as one message
@@ -71,6 +71,22 @@ If an agent's terminal is gone, **Move to…** gives its comments to another age
   **Merge** (squash, merge commit or rebase, delete the branch; or **Merge when ready**), **Checkout** (in the
   focused clone) and **More…** (ask the agent to review it, unresolved threads to the agent, ready/draft,
   close/reopen, open in the browser, copy link). Key commands: `ws-prs:repo|review|mine|open|closed|first|back|conversation|files|checks`.
+- **Board**: an orchestrator's work at a glance, for the repository you're in (so it follows the space). It
+  reads `.scratch/<spec>/issues/*.md` (each ticket's `Blocked by:` and `Status:`), `.scratch/<spec>/progress.md`
+  (wave, worker, commit, and the `## Resume` notes) and `.git/hc-workers/*.t` (each worker's terminal), and writes
+  nothing: whatever the orchestrator keeps up to date is what you see. A watch on `.scratch` reloads it within about a
+  second of any change, even with the panel closed (the tab's badge counts what waits on you); on another machine it polls.
+  The top is the spec being worked on (unfinished, most recently touched; the drop-down switches), how many tickets are
+  done, and the current wave. **Waiting on you** comes from the tickets themselves (`awaiting-user`, `ready-for-human`, and
+  `reviewed` ones waiting for your go-ahead to commit), so it is never behind. The orchestrator's own **notes** (Next action,
+  what it waits for) are shown apart, and marked **out of date** when the table has moved past them (a note that still
+  says to commit a ticket whose commit is recorded, or the tickets changed and the notes didn't for a minute).
+  **Workers** lists them as the orchestrator names them (alpha, beta, gamma, delta…) with who is working or idle and on
+  which ticket (click one to go to its terminal; a worker whose terminal is gone hides unless a ticket is still on it).
+  Then the lanes: **Needs you**, **In progress** (with its wave and worker), **In review** (`in-review`, `reviewed`),
+  **Ready** (every blocker done; the next wave is the first four), **Blocked** (waits for which tickets, shown by state)
+  and **Done**. A running ticket says which tickets it unblocks. Click a ticket to open its file in Files, **Open
+  progress.md** to open the table.
 - **Graph**: every branch's commits with refs; click one for its diff, **Review** it in plannotator.
   **Find** narrows it to commits by message, author, hash or branch. The checked-out branch has a ✓,
   and a branch and its remote twin on the same commit are one badge (`main ☁ origin`). It redraws when
