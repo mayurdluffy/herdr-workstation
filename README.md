@@ -10,18 +10,24 @@ limits in the status bar.
 ## Install
 
 ```sh
+npx @mayurdluffy/herdr-workstation
+```
+
+or, without npm:
+
+```sh
 curl -fsSL https://raw.githubusercontent.com/mayurdluffy/herdr-workstation/main/install.sh | bash
 ```
 
-Needs Herdr desktop (started once), `git`, `curl` and `python3`. macOS or Linux. The PRs panel uses
+Needs Herdr desktop (started once), `git`, `curl` and `python3` (and Node 22.15+ for the npx route). macOS or Linux. The PRs panel uses
 `gh` (GitHub) or `glab` (GitLab), signed in (`gh auth login`, `glab auth login`).
-Run the same command again to update. Options (after `bash -s --`):
+Run the same command again to update (`npx @mayurdluffy/herdr-workstation@latest` gets the newest). Options (after `bash -s --` for curl, or straight after the npx command):
 
 | Option | Skips |
 |---|---|
 | `--no-switch` | switching to the Workstation layout at the end |
 
-Uninstall: `bash ~/.local/share/herdr-workstation/uninstall.sh` (it also clears our `ws.*` shared state).
+Uninstall: `npx @mayurdluffy/herdr-workstation uninstall`, or `bash ~/.local/share/herdr-workstation/uninstall.sh` (either also clears our `ws.*` shared state).
 
 ## What you get
 

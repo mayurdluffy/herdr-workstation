@@ -1,10 +1,55 @@
 {
-  "name": "herdr-workstation",
-  "private": true,
+  "name": "@mayurdluffy/herdr-workstation",
+  "version": "0.1.0",
+  "description": "One command turns Herdr desktop into a full agent workstation: review and comment on agent changes, git graph, PRs, an orchestrator board, Markdown preview, usage limits",
   "type": "module",
-  "description": "Not a package: lets `node --test` load the mods' ES modules.",
+  "bin": {
+    "herdr-workstation": "bin/herdr-workstation.js"
+  },
   "scripts": {
     "test": "node --import ./test/register.js --test test/*.test.js"
   },
-  "engines": { "node": ">=22.15" }
+  "files": [
+    "bin/",
+    "install.sh",
+    "uninstall.sh",
+    "vendor.lock",
+    "keys.json",
+    "layouts/",
+    "themes/",
+    "mods/",
+    "lib/",
+    "upstream/",
+    "scripts/sync-lib.sh",
+    "scripts/merge-keys.py",
+    "scripts/forks.sh",
+    "!**/gpui-kit.d.ts",
+    "!**/jsconfig.json",
+    "!**/.DS_Store"
+  ],
+  "keywords": [
+    "herdr",
+    "agents",
+    "claude-code",
+    "codex",
+    "workstation",
+    "git",
+    "pull-requests"
+  ],
+  "author": "mayurdluffy <mayurdluffy@gmail.com>",
+  "license": "Apache-2.0",
+  "repository": {
+    "type": "git",
+    "url": "https://github.com/mayurdluffy/herdr-workstation.git"
+  },
+  "bugs": {
+    "url": "https://github.com/mayurdluffy/herdr-workstation/issues"
+  },
+  "homepage": "https://github.com/mayurdluffy/herdr-workstation#readme",
+  "publishConfig": {
+    "access": "public"
+  },
+  "engines": {
+    "node": ">=22.15"
+  }
 }
