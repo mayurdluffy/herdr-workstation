@@ -10,7 +10,7 @@
 // The tab bar's badge counts the tickets waiting on you (shared "ws.board").
 import { View, div, svg } from "gpui-kit";
 import { v_flex, h_flex } from "gpui-base";
-import { theme, settings, exec, spaces, terminals, layout, window, run, setShared, shared, checking, watchFolder } from "herdr";
+import { theme, settings, exec, spaces, agents, terminals, layout, window, run, setShared, shared, checking, watchFolder } from "herdr";
 import { GATHER, parseGather, buildSpecs, sortWorkers, workerLive, ago } from "./board.js";
 import { repoHead } from "./repo-sync.js";
 
@@ -44,6 +44,7 @@ export default class Board extends View {
     this.root = null;
     this.picking = false;  // the list of specs shows
     this.showDone = false;
+    this.showNotes = false;  // every line of the orchestrator's notes, in full
     this.pick = {};        // root -> the spec the person chose
     try { this.pick = JSON.parse(localStorage.getItem("board.pick") ?? "{}") ?? {}; } catch { this.pick = {}; }
     if (checking()) return;   // `herdr-app check` loads the mod for real: no reading, no timers
@@ -68,13 +69,14 @@ export default class Board extends View {
    * backstop, every so often: seldom while the watch runs, every few seconds on a machine it can't watch.
    */
   tick(cx) {
+    if (this.data) this.publish(this.data.boards);   // the orchestrator may have started or stopped working
     const { root, on } = this.location();
     const key = `${root ?? ""}|${on ?? ""}`;
     const now = Date.now(), shown = this.shown();
     const every = this.watched ? (shown ? 5000 : 15000) : shown ? 3000 : 20000;
     if (key === this.key && !(this.dirty && now - this.at >= 700) && now - this.at < every) return;
     if (key !== this.key) {
-      this.key = key; this.data = null; this.error = null; this.picking = false; this.showDone = false;
+      this.key = key; this.data = null; this.error = null; this.picking = false; this.showDone = false; this.showNotes = false;
       this.watch(cx, root, on);
       cx.notify();
     }
@@ -134,8 +136,37 @@ export default class Board extends View {
   /** The tab bar's badge: tickets waiting on you, in the spec shown (written only when it changes). */
   publish(boards) {
     const b = this.current(boards);
-    const you = b ? b.needsYou.length : 0;
+    const you = b ? this.asks(b).waiting.length : 0;
     if (/** @type {any} */ (shared(KEY))?.you !== you) setShared(KEY, { you });
+  }
+
+  /**
+   * Has the orchestrator started working since `at` (when a ticket was marked as waiting on you, or its notes were written)?
+   * It stops to ask and goes back to work when you answer, so working again after that moment means you have replied,
+   * even though it hasn't yet changed the ticket's status or rewritten its notes. The orchestrator is the agent in this
+   * space that isn't one of the workers (their terminals are in .git/hc-workers).
+   */
+  answered(at) {
+    if (!at) return false;
+    const space = spaces().find((s) => s.active), workers = new Set(Object.values(this.data?.workers ?? {}));
+    return agents().some((a) => a.space === space?.id && !workers.has(a.address) && a.status === "working" && a.since !== null && a.since > at);
+  }
+
+  /** `b`'s lanes as shown: a ticket marked as waiting on you that the orchestrator is working on again is In progress, not Needs you. */
+  lanesOf(b) {
+    const { answered } = this.asks(b), back = new Set(answered.map((c) => c.id));
+    if (!back.size) return b.lanes;
+    const lanes = { ...b.lanes };
+    for (const l of ["you", "review"]) lanes[l] = b.lanes[l].filter((c) => !back.has(c.id));
+    lanes.working = [...b.lanes.working, ...answered].sort((x, y) => (x.wave ?? 1e9) - (y.wave ?? 1e9) || parseInt(x.id, 10) - parseInt(y.id, 10));
+    return lanes;
+  }
+
+  /** What waits on you in `b`: those still waiting, and those the orchestrator is already back to work on. */
+  asks(b) {
+    const waiting = [], answered = [];
+    for (const c of b.needsYou) (this.answered(c.mtime) ? answered : waiting).push(c);
+    return { waiting, answered };
   }
 
   /**
@@ -164,7 +195,7 @@ export default class Board extends View {
   choose(name, cx) {
     this.pick[this.root ?? ""] = name;
     try { localStorage.setItem("board.pick", JSON.stringify(this.pick)); } catch {}
-    this.picking = false; this.showDone = false;
+    this.picking = false; this.showDone = false; this.showNotes = false;
     this.publish(this.data?.boards ?? []);
     cx.notify();
   }
@@ -188,7 +219,9 @@ export default class Board extends View {
     return div().id(id).flex_none().px(5).h(16).flex().items_center().rounded(4).bg(t.raised).text_size(10.5).text_color(color ?? t.dim).child(text);
   }
 
-  worker(t, name, address, id) {
+  /** A worker's chip: its live state (working, idle, gone) and a click to its terminal; `plain` is just its name (a finished ticket's worker). */
+  worker(t, name, address, id, plain = false) {
+    if (plain) return h_flex().id(id).h(16).px(5).flex_none().items_center().rounded(4).bg(t.raised).text_size(10.5).text_color(t.dim).tooltip(`${name} worked on this`).child(name);
     const live = address ? workerLive(address, terminals()) : "gone";
     const dot = live === "working" ? svg("mods/workspace-chrome/spinner.svg").size(10).flex_none().text_color(t.working).spin(900)
       : div().size(6).rounded(3).flex_none().bg(live === "idle" ? t.dim : live === "blocked" ? t.blocked : live === "done" ? t.done : t.ansi1);
@@ -200,8 +233,16 @@ export default class Board extends View {
       .child(dot).child(name);
   }
 
-  card(c, t, mono, spec, workers) {
+  /** The ticket each worker is on now (its working one, else one in review or waiting on you): live status shows only there. */
+  currentTickets(b) {
+    const lanes = this.lanesOf(b), on = {};
+    for (const l of ["working", "review", "you"]) for (const c of lanes[l]) for (const w of c.workers) on[w] ??= c.id;
+    return on;
+  }
+
+  card(c, t, mono, spec, workers, on = {}) {
     const tone = this.tone(t, c.state);
+    const back = (c.lane === "you" || c.state === "reviewed") && this.answered(c.mtime);   // marked as waiting on you, but the orchestrator is working again
     const status = c.lane === "you" || c.lane === "review" ? c.raw.replace(/\s*\(.*$/, "").trim() : "";
     return v_flex().id(`wb-${spec}-${c.id}`).px(9).py(7).gap(5).rounded(8).border_1().border_color(t.border).bg(t.surface)
       .when(Boolean(c.file), (e) => e.cursor_pointer().hover((s) => s.bg(t.hover)).on_click(() => this.open(`${spec}/issues/${c.file}`)))
@@ -212,9 +253,9 @@ export default class Board extends View {
         .when(c.lane === "done" && Boolean(c.commit), (e) => e.child(div().flex_none().font_family(mono).text_size(10.5).text_color(t.dim).child(c.commit.split(/[\s,;(]/)[0]))))
       .child(h_flex().gap(5).items_center().flex_wrap()
         .when(c.wave !== null, (e) => e.child(this.chip(t, `W${c.wave}`, t.muted, `wb-w-${spec}-${c.id}`)))
-        .when(Boolean(status) && status !== "reviewed", (e) => e.child(this.chip(t, status, tone, `wb-s-${spec}-${c.id}`)))
-        .when(c.state === "reviewed", (e) => e.child(this.chip(t, "reviewed, ready to commit", tone, `wb-s-${spec}-${c.id}`)))
-        .children(c.workers.map((w) => this.worker(t, w, workers[w], `wb-k-${spec}-${c.id}-${w}`)))
+        .when(Boolean(status) && status !== "reviewed", (e) => e.child(this.chip(t, back ? `${status}, orchestrator working` : status, back ? t.dim : tone, `wb-s-${spec}-${c.id}`)))
+        .when(c.state === "reviewed", (e) => e.child(this.chip(t, back ? "reviewed, orchestrator working" : "reviewed, ready to commit", back ? t.dim : tone, `wb-s-${spec}-${c.id}`)))
+        .children(c.workers.map((w) => this.worker(t, w, workers[w], `wb-k-${spec}-${c.id}-${w}`, on[w] !== c.id)))
         .when(c.waitingOn.length > 0, (e) => e.child(div().text_size(10.5).text_color(t.dim).child("waits for"))
           .children(c.waitingOn.map((b) => this.chip(t, b.id, this.tone(t, b.state ?? "todo"), `wb-b-${spec}-${c.id}-${b.id}`))))
         .when(c.waitingOn.length === 0 && c.outside.length > 0 && c.lane !== "done", (e) => e.child(div().text_size(10.5).text_color(t.dim).child(`also needs ${c.outside.join(", ")} (another spec)`)))
@@ -222,7 +263,7 @@ export default class Board extends View {
   }
 
   lane(lane, b, t, mono, workers) {
-    const cards = b.lanes[lane.id];
+    const cards = this.lanesOf(b)[lane.id], on = this.currentTickets(b);
     if (!cards.length) return null;
     const done = lane.id === "done", folded = done && !this.showDone;
     const dot = lane.id === "ready" ? t.foreground : this.tone(t, lane.id === "review" ? "review" : lane.id);
@@ -234,12 +275,12 @@ export default class Board extends View {
         .child(div().text_size(11).text_color(t.dim).child(String(cards.length)))
         .when(lane.id === "ready" && b.next.length > 0, (e) => e.child(div().flex_1().min_w(0).truncate().text_size(10.5).text_color(t.dim).child(`next wave: ${b.next.join(", ")}`)))
         .when(done, (e) => e.child(div().flex_1()).child(div().text_size(10.5).text_color(t.dim).child(folded ? "show" : "hide"))))
-      .when(!folded, (e) => e.children(cards.map((c) => this.card(c, t, mono, b.name, workers))));
+      .when(!folded, (e) => e.children(cards.map((c) => this.card(c, t, mono, b.name, workers, on))));
   }
 
   summary(b, t) {
-    const n = (l) => b.lanes[l].length, pct = (k) => `${b.total ? (100 * k) / b.total : 0}%`;
-    const counts = [["working", "in progress", t.working, n("working")], ["review", "in review", t.accent, n("review")], ["you", "need you", t.blocked, b.needsYou.length], ["ready", "ready", t.foreground, n("ready")], ["blocked", "blocked", t.ansi3, n("blocked")]]
+    const L = this.lanesOf(b), n = (l) => L[l].length, pct = (k) => `${b.total ? (100 * k) / b.total : 0}%`;
+    const counts = [["working", "in progress", t.working, n("working")], ["review", "in review", t.accent, n("review")], ["you", "need you", t.blocked, this.asks(b).waiting.length], ["ready", "ready", t.foreground, n("ready")], ["blocked", "blocked", t.ansi3, n("blocked")]]
       .filter(([, , , k]) => k > 0);
     return v_flex().gap(7)
       .child(h_flex().gap(8).items_center()
@@ -258,31 +299,43 @@ export default class Board extends View {
 
   /** What waits on you, from the tickets themselves, then the orchestrator's own notes (marked when they've fallen behind). */
   resume(b, t, mono) {
-    const r = b.resume, why = this.behind(b);
-    const cut = (s) => (s.length > 240 ? `${s.slice(0, 240)}…` : s);
+    const r = b.resume, why = this.behind(b), { waiting, answered } = this.asks(b);
     const quiet = (s) => /^(none|nothing|n\/a)\b/i.test(s);
-    const notes = (r.next || (r.waiting && !quiet(r.waiting))) ? true : false;
-    const line = (label, text, color) => v_flex().gap(1)
-      .child(div().text_size(10.5).text_color(t.dim).child(label))
-      .child(div().text_size(12).text_color(color).child(cut(text)));
-    const ask = (c) => h_flex().id(`wb-need-${b.name}-${c.id}`).gap(7).items_start().px(2).py(1).rounded(5)
+    // Written before the orchestrator went back to work: you have probably answered what it was waiting for.
+    const replied = Boolean(r.waiting) && !quiet(r.waiting) && this.answered(b.progressAt);
+    const clamp = (s) => (this.showNotes || s.length <= 220 ? s : `${s.slice(0, 220)}…`);
+    const lines = [["State", r.state], ["Next action", r.next], [replied ? "What they were waiting for (written before you replied)" : "Their note on what they wait for", r.waiting && !quiet(r.waiting) ? r.waiting : ""],
+      ["Uncommitted on purpose", r.uncommitted], ["Notes", r.notes]].filter(([, text]) => Boolean(text));
+    const shown = lines.filter(([label]) => this.showNotes || label === "Next action" || label.startsWith("Their") || label.startsWith("What they"));
+    const longer = lines.length > shown.length || shown.some(([, text]) => text.length > 220);
+    const line = ([label, text]) => {
+      const old = why || (replied && label.startsWith("What they"));
+      return v_flex().gap(1)
+        .child(div().text_size(10.5).text_color(t.dim).child(label))
+        .child(div().text_size(12).text_color(old ? t.dim : label === "Next action" ? t.foreground : t.muted).child(clamp(text)));
+    };
+    const ask = (c, back) => h_flex().id(`wb-need-${b.name}-${c.id}`).gap(7).items_start().px(2).py(1).rounded(5)
       .when(Boolean(c.file), (e) => e.cursor_pointer().hover((s) => s.bg(t.hover)).on_click(() => this.open(`${b.name}/issues/${c.file}`)))
-      .child(div().flex_none().w(20).font_family(mono).text_size(11).text_color(t.blocked).child(c.id))
-      .child(div().flex_1().min_w(0).text_size(12).child(c.title))
-      .child(div().flex_none().text_size(10.5).text_color(t.blocked).child(c.state === "reviewed" ? "go-ahead to commit" : c.raw.replace(/\s*\(.*$/, "").trim() || "your check"));
+      .child(div().flex_none().w(20).font_family(mono).text_size(11).text_color(back ? t.dim : t.blocked).child(c.id))
+      .child(div().flex_1().min_w(0).text_size(12).text_color(back ? t.muted : t.foreground).child(c.title))
+      .child(div().flex_none().text_size(10.5).text_color(back ? t.dim : t.blocked)
+        .child(back ? "orchestrator is working on it" : c.state === "reviewed" ? "go-ahead to commit" : c.raw.replace(/\s*\(.*$/, "").trim() || "your check"));
     return v_flex().gap(10)
-      .child(v_flex().id("wb-waiting").p(10).gap(6).rounded(8).border_1().border_color(b.needsYou.length ? t.blocked + "66" : t.border).bg(t.surface)
+      .child(v_flex().id("wb-waiting").p(10).gap(6).rounded(8).border_1().border_color(waiting.length ? t.blocked + "66" : t.border).bg(t.surface)
         .child(div().text_size(10.5).text_color(t.dim).child("Waiting on you"))
-        .when(b.needsYou.length === 0, (e) => e.child(div().text_size(12).text_color(t.muted).child("Nothing waiting on you.")))
-        .children(b.needsYou.map(ask)))
-      .when(notes || Boolean(why), (e) => e.child(v_flex().id("wb-notes").p(10).gap(8).rounded(8).border_1().border_color(t.border).bg(t.surface)
+        .when(waiting.length === 0, (e) => e.child(div().text_size(12).text_color(t.muted).child("Nothing waiting on you.")))
+        .children(waiting.map((c) => ask(c, false)))
+        .when(answered.length > 0, (e) => e.child(div().text_size(10.5).text_color(t.dim).child("Marked as waiting on you, but the orchestrator is working again (you've replied?):"))
+          .children(answered.map((c) => ask(c, true)))))
+      .when(lines.length > 0 || Boolean(why), (e) => e.child(v_flex().id("wb-notes").p(10).gap(8).rounded(8).border_1().border_color(t.border).bg(t.surface)
         .child(h_flex().gap(6).items_center()
           .child(div().flex_1().text_size(10.5).text_color(t.dim).child("Orchestrator's notes (progress.md)"))
           .when(Boolean(why), (x) => x.child(div().id("wb-behind").flex_none().px(5).h(16).flex().items_center().rounded(4).bg(t.raised).text_size(10.5).text_color(t.ansi3)
             .tooltip(`Out of date: ${why}.\nThe tickets above are live; these notes are whatever the orchestrator last wrote.`).child("out of date"))))
-        .when(Boolean(r.next), (x) => x.child(line("Next action", r.next, why ? t.dim : t.foreground)))
-        .when(Boolean(r.waiting) && !quiet(r.waiting), (x) => x.child(line("Their note on what they wait for", r.waiting, why ? t.dim : t.muted)))
-        .when(Boolean(why), (x) => x.child(div().text_size(11).text_color(t.ansi3).child(`Out of date: ${why}.`)))))
+        .children(shown.map(line))
+        .when(Boolean(why), (x) => x.child(div().text_size(11).text_color(t.ansi3).child(`Out of date: ${why}.`)))
+        .when(longer, (x) => x.child(div().id("wb-more").text_size(11).text_color(t.dim).cursor_pointer().hover((s) => s.text_color(t.foreground))
+          .on_click((_e, cx) => { this.showNotes = !this.showNotes; cx.notify(); }).child(this.showNotes ? "Show less" : "Show all")))))
       .child(h_flex().id("wb-open-progress").gap(4).items_center().cursor_pointer().text_size(11).text_color(t.dim).hover((s) => s.text_color(t.foreground))
         .on_click(() => this.open(`${b.name}/progress.md`)).child("Open progress.md"));
   }
@@ -321,6 +374,7 @@ export default class Board extends View {
     const boards = this.data?.boards ?? [];
     const b = this.current(boards);
     const workers = this.data?.workers ?? {};
+    const waitingN = b ? this.asks(b).waiting.length : 0;
     const text = (s) => div().p(4).text_size(12.5).text_color(t.dim).child(s);
     let body;
     if (!this.data) body = text(this.error ?? "Reading the specs…");
@@ -340,7 +394,7 @@ export default class Board extends View {
     return v_flex().id("ws-board").size_full().min_h(0).rounded(10).overflow_hidden().bg(t.background).border_1().border_color(t.border).text_color(t.foreground).text_size(13)
       .child(h_flex().h(42).flex_none().px(14).gap(8).items_center().border_b(1).border_color(t.border)
         .child(div().font_semibold().child("Board"))
-        .when(b !== null && b.needsYou.length > 0, (e) => e.child(div().px(5).py(1).rounded(4).border_1().border_color(t.border).text_size(10).text_color(t.blocked).child(`${b.needsYou.length} need you`)))
+        .when(waitingN > 0, (e) => e.child(div().id("wb-dot").size(7).rounded(4).flex_none().bg(t.blocked).tooltip(`${waitingN} waiting on you`)))
         .child(div().flex_1())
         .when(boards.length > 1, (e) => e.child(h_flex().id("wb-pick").h(24).px(8).gap(5).items_center().rounded(5).max_w(190).cursor_pointer().text_size(11.5).text_color(t.muted)
           .hover((s) => s.bg(t.hover).text_color(t.foreground)).on_click((_e, cx) => { this.picking = !this.picking; cx.notify(); })

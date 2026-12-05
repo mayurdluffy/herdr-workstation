@@ -155,7 +155,7 @@ export default class Tabs extends View {
     const toReview = Number(shared("ws.prs.waiting")) || 0; // WS: PRs waiting on your review
     const toCheck = Number(/** @type {any} */ (shared("ws.board"))?.you) || 0; // WS: Board tickets waiting on you
     this.syncPanel(space, panel, body, enabled);
-    const panelButton = (id, label, icon, badge = 0) => {
+    const panelButton = (id, label, icon, badge = 0, dot = false) => {
       const on = panel && !panel.hidden && body?.active === id;
       return h_flex().id(`panel-${id}`).h(26).px(8).gap(5).flex_none().items_center().rounded(6)
         .text_size(12).bg(on ? t.selected : t.chrome).text_color(on ? t.foreground : t.muted)
@@ -166,6 +166,7 @@ export default class Tabs extends View {
             run("layout.select", { stack: "panel-body", child: id }); run("layout.show", { id: "panel" });
           }
         }).child(svg(icon).size(14)).child(label)
+        .when(dot, el => el.child(div().size(6).rounded(3).flex_none().bg(t.blocked))) // WS: a small dot, as a tab shows when it needs you
         .when(badge > 0, el => el.child(div().min_w(16).h(16).px(4).rounded(8).bg(t.accent).text_color(t.accent_foreground).text_size(10).flex().items_center().justify_center().child(String(badge))));
     };
     return h_flex().size_full().min_w(0).px(10).pl(lightsPadding).gap(3).items_center().bg(t.chrome).border_b(1).border_color(t.border)
@@ -179,7 +180,7 @@ export default class Tabs extends View {
       .child(panelButton("ws-review", "Changes", "mods/changes/changes.svg"))
       .child(panelButton("ws-graph", "Graph", "mods/ws-tabs/icons/graph.svg"))
       .child(panelButton("ws-prs", "PRs", "mods/ws-tabs/icons/pr.svg", toReview))
-      .child(panelButton("ws-board", "Board", "mods/ws-tabs/icons/board.svg", toCheck))
+      .child(panelButton("ws-board", "Board", "mods/ws-tabs/icons/board.svg", 0, toCheck > 0))
       .child(panelButton("ws-comments", "Comments", "mods/ws-tabs/icons/comments.svg", waiting))
       .when(w?.buttons, el => el.child(button("minimize", w.platform === "windows" ? svg("mods/tabs/win-min.svg").size(16) : "−", () => run("window.minimize")))
         .child(button("maximize", w.platform === "windows" ? svg(`mods/tabs/${w.maximized ? "win-restore" : "win-max"}.svg`).size(16) : "□", () => run("window.maximize")))

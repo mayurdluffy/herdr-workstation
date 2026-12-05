@@ -18,6 +18,7 @@ for d in .scratch/*/; do
   new=$(ls -t "$d"progress.md "$d"issues/*.md 2>/dev/null | head -1)
   m=0; [ -n "$new" ] && m=$(stat -c %Y "$new" 2>/dev/null || stat -f %m "$new" 2>/dev/null || echo 0)
   printf '\001SPEC %s %s\n' "$(basename "$d")" "$m"
+  printf '\001MTIMES\n'; stat -c '%Y %n' "$d"progress.md "$d"issues/*.md 2>/dev/null || stat -f '%m %N' "$d"progress.md "$d"issues/*.md 2>/dev/null
   printf '\001PROGRESS\n'; head -c 150000 "$d"progress.md 2>/dev/null; printf '\n'
   for f in "$d"issues/*.md; do [ -f "$f" ] || continue; printf '\001TICKET %s\n' "$(basename "$f")"; head -n 20 "$f"; done
 done
@@ -26,9 +27,9 @@ true
 
 /**
  * @typedef {"done" | "working" | "review" | "reviewed" | "you" | "blocked" | "todo"} State
- * @typedef {{ name: string, mtime: number, progress: string, tickets: { file: string, head: string }[] }} RawSpec
+ * @typedef {{ name: string, mtime: number, progress: string, tickets: { file: string, head: string }[], mtimes?: Record<string, number> }} RawSpec
  * @typedef {{ id: string, key: string, title: string, file: string | null, state: State, raw: string, wave: number | null,
- *   workers: string[], worker: string, commit: string, blockedBy: string[] }} Ticket
+ *   workers: string[], worker: string, commit: string, blockedBy: string[], mtime: number }} Ticket
  * @typedef {Ticket & { lane: Lane, waitingOn: { id: string, state: State | null }[], outside: string[], unblocks: string[] }} Card
  * @typedef {"you" | "working" | "review" | "ready" | "blocked" | "done"} Lane
  */
@@ -53,6 +54,9 @@ export function parseGather(/** @type {string} */ out) {
     } else if (kind === "SPEC") {
       spec = { name: rest[0] ?? "", mtime: Number(rest[1]) * 1000 || 0, progress: "", tickets: [] };
       specs.push(spec); into = "spec";
+    } else if (kind === "MTIMES" && spec) {   // when each file last changed, in ms, by file name
+      spec.mtimes = {};
+      for (const line of body.split("\n")) { const m = /^(\d+)\s+(.+)$/.exec(line.trim()); if (m) spec.mtimes[m[2].split("/").pop() ?? m[2]] = Number(m[1]) * 1000; }
     } else if (kind === "PROGRESS" && spec) spec.progress = body;
     else if (kind === "TICKET" && spec) spec.tickets.push({ file: rest.join(" "), head: body });
   }
@@ -138,15 +142,16 @@ export function workerNames(/** @type {string} */ cell) {
 
 /** The orchestrator's `## Resume` notes: the first of each, whichever Resume section holds it. */
 export function parseResume(/** @type {string} */ md) {
-  /** @type {{ next?: string, waiting?: string, workers?: string, state?: string }} */ const out = {};
+  /** @type {{ next?: string, waiting?: string, workers?: string, state?: string, uncommitted?: string, notes?: string }} */ const out = {};
   let inside = false;
   for (const line of md.split("\n")) {
     const h = /^#{1,6}\s+(.*)$/.exec(line);
     if (h) { inside = /^resume\b/i.test(h[1].replace(/\*/g, "").trim()); continue; }
     if (!inside) continue;
-    const m = /^\s*[-*]\s*\**\s*(next action|waiting on (?:the )?user|workers|state)\b[^:]*:\s*\**\s*(.*)$/i.exec(line);
+    const m = /^\s*[-*]\s*\**\s*(next action|waiting on (?:the )?user|workers|state|uncommitted on purpose|notes)\b[^:]*:\s*\**\s*(.*)$/i.exec(line);
     if (!m) continue;
-    const key = /** @type {"next" | "waiting" | "workers" | "state"} */ (m[1].toLowerCase().startsWith("next") ? "next" : m[1].toLowerCase().startsWith("waiting") ? "waiting" : m[1].toLowerCase());
+    const word = m[1].toLowerCase();
+    const key = /** @type {"next" | "waiting" | "workers" | "state" | "uncommitted" | "notes"} */ (word.startsWith("next") ? "next" : word.startsWith("waiting") ? "waiting" : word.startsWith("uncommitted") ? "uncommitted" : word);
     out[key] ??= m[2].replace(/\*\*/g, "").replace(/`/g, "").trim();
   }
   return out;
@@ -189,13 +194,13 @@ export function buildSpec(/** @type {RawSpec} */ spec) {
     // The ticket's own line decides, unless it still says "not started" while the table has moved on.
     if (state === "todo" && row && stateOf(row.status) !== "todo") state = stateOf(row.status);
     byKey.set(keyOf(p.id), { id: p.id, key: keyOf(p.id), title: p.title, file: f.file, state, raw: p.status ?? row?.status ?? "", wave: row?.wave ?? null,
-      workers: workerNames(row?.worker ?? ""), worker: row?.worker ?? "", commit: row?.commit ?? "", blockedBy: p.blockedBy ?? [] });
+      workers: workerNames(row?.worker ?? ""), worker: row?.worker ?? "", commit: row?.commit ?? "", blockedBy: p.blockedBy ?? [], mtime: spec.mtimes?.[f.file] ?? 0 });
   }
   for (const [key, row] of rows) {   // a table row with no ticket file (a spec that was only ever a table)
     if (byKey.has(key)) continue;
     const id = /^\d+[a-z]?/i.exec(key)?.[0] ?? key;
     byKey.set(key, { id, key, title: row.title, file: null, state: stateOf(row.status), raw: row.status, wave: row.wave,
-      workers: workerNames(row.worker), worker: row.worker, commit: row.commit, blockedBy: [] });
+      workers: workerNames(row.worker), worker: row.worker, commit: row.commit, blockedBy: [], mtime: 0 });
   }
   const tickets = [...byKey.values()].sort(order);
   /** @type {Record<Lane, Card[]>} */ const lanes = { you: [], working: [], review: [], ready: [], blocked: [], done: [] };
@@ -215,7 +220,7 @@ export function buildSpec(/** @type {RawSpec} */ spec) {
   const wave = pool.length ? Math.min(...pool.map((t) => /** @type {number} */ (t.wave))) : null;
   const inWave = wave === null ? [] : tickets.filter((t) => t.wave === wave);
   return {
-    name: spec.name, mtime: spec.mtime, total: tickets.length, done: lanes.done.length, lanes,
+    name: spec.name, mtime: spec.mtime, progressAt: spec.mtimes?.["progress.md"] ?? 0, total: tickets.length, done: lanes.done.length, lanes,
     wave: wave === null ? null : { n: wave, done: inWave.filter((t) => t.state === "done").length, total: inWave.length },
     // What the orchestrator would start next: the lowest-numbered ready tickets, at most four.
     next: lanes.ready.slice(0, 4).map((t) => t.id),

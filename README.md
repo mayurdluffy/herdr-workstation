@@ -75,14 +75,17 @@ If an agent's terminal is gone, **Move to…** gives its comments to another age
   reads `.scratch/<spec>/issues/*.md` (each ticket's `Blocked by:` and `Status:`), `.scratch/<spec>/progress.md`
   (wave, worker, commit, and the `## Resume` notes) and `.git/hc-workers/*.t` (each worker's terminal), and writes
   nothing: whatever the orchestrator keeps up to date is what you see. A watch on `.scratch` reloads it within about a
-  second of any change, even with the panel closed (the tab's badge counts what waits on you); on another machine it polls.
+  second of any change, even with the panel closed (the tab shows a small dot while something waits on you); on another machine it polls.
   The top is the spec being worked on (unfinished, most recently touched; the drop-down switches), how many tickets are
   done, and the current wave. **Waiting on you** comes from the tickets themselves (`awaiting-user`, `ready-for-human`, and
-  `reviewed` ones waiting for your go-ahead to commit), so it is never behind. The orchestrator's own **notes** (Next action,
-  what it waits for) are shown apart, and marked **out of date** when the table has moved past them (a note that still
-  says to commit a ticket whose commit is recorded, or the tickets changed and the notes didn't for a minute).
+  `reviewed` ones waiting for your go-ahead to commit), so it is never behind. An orchestrator stops to ask and goes back to
+  work when you answer, so one that is working again since the ticket was marked has been answered: the ticket is shown
+  In progress and no longer counts, even before the orchestrator changes its status. The orchestrator's own **notes**
+  (State, Next action, what it waits for, Show all for the rest) are shown apart, and marked **out of date** when the table
+  has moved past them (a note that still says to commit a ticket whose commit is recorded, or the tickets changed and the
+  notes didn't for a minute); with ccwf's `tickets.sh check` the orchestrator can find and fix that itself.
   **Workers** lists them as the orchestrator names them (alpha, beta, gamma, delta…) with who is working or idle and on
-  which ticket (click one to go to its terminal; a worker whose terminal is gone hides unless a ticket is still on it).
+  which ticket (a worker's live status shows only on the ticket it is on now; click one to go to its terminal; a worker whose terminal is gone hides unless a ticket is still on it).
   Then the lanes: **Needs you**, **In progress** (with its wave and worker), **In review** (`in-review`, `reviewed`),
   **Ready** (every blocker done; the next wave is the first four), **Blocked** (waits for which tickets, shown by state)
   and **Done**. A running ticket says which tickets it unblocks. Click a ticket to open its file in Files, **Open

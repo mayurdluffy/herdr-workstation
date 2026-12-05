@@ -284,6 +284,96 @@ test("the panel marks the orchestrator's notes when the tickets change and they 
   assert.ok(await until(() => t.behind(b()) === null));
 });
 
+test("a ticket marked awaiting-user stops waiting on you once the orchestrator is working again", async () => {
+  stub.reset();
+  const root = fakeRepo();
+  const f = join(root, ".scratch", "demo", "issues", "01-schema.md");
+  writeFileSync(f, ticket("01", "Calculator schema", "None", "awaiting-user"));
+  const asked = Date.now() - 60000;                                  // the ticket was marked a minute ago
+  utimesSync(f, new Date(asked), new Date(asked));
+  stub.spaces = [{ id: "s1", active: true, folder: root, machine: null }];
+  const t = new Board(), cx = panelCx();
+  t.init({}, cx);
+  t.tick(cx);
+  assert.ok(await until(() => t.data));
+  const waiting = () => t.asks(t.current()).waiting.map((c) => c.id), answered = () => t.asks(t.current()).answered.map((c) => c.id);
+  const agent = (over) => ({ space: "s1", address: "t3q", status: "working", since: asked + 30000, ...over });
+
+  assert.deepEqual(waiting(), ["01"], "no orchestrator working: it waits on you");
+  assert.deepEqual(stub.shared.get("ws.board"), { you: 1 });
+
+  stub.agents = [agent()];                                            // it went back to work after the ask: you replied
+  assert.deepEqual([waiting(), answered()], [[], ["01"]]);
+  const lanes = t.lanesOf(t.current());
+  assert.deepEqual([lanes.you.map((c) => c.id), lanes.working.map((c) => c.id)], [[], ["01"]], "shown In progress, not Needs you");
+  t.tick(cx);
+  assert.deepEqual(stub.shared.get("ws.board"), { you: 0 }, "the tab's dot goes out");
+
+  stub.agents = [agent({ since: asked - 30000 })];                    // it was already working when it asked, and still is
+  assert.deepEqual(waiting(), ["01"], "it asked and kept working: still waiting on you");
+  stub.agents = [agent({ address: "t10d" })];                         // a worker working is not the orchestrator
+  assert.deepEqual(waiting(), ["01"], "workers don't count");
+  stub.agents = [agent({ space: "s2" })];                             // another space's agent
+  assert.deepEqual(waiting(), ["01"]);
+  stub.agents = [agent({ status: "idle" })];                          // stopped again: asking
+  assert.deepEqual(waiting(), ["01"]);
+  stub.agents = [agent({ since: null })];                             // no time to compare: don't hide an ask
+  assert.deepEqual(waiting(), ["01"]);
+  t.tick(cx);
+  assert.deepEqual(stub.shared.get("ws.board"), { you: 1 }, "back on");
+});
+
+test("the notes' wait line is written before you replied when the orchestrator has worked since", async () => {
+  stub.reset();
+  const root = fakeRepo();
+  const f = join(root, ".scratch", "demo", "progress.md"), past = new Date(Date.now() - 60000);
+  utimesSync(f, past, past);
+  stub.spaces = [{ id: "s1", active: true, folder: root, machine: null }];
+  const t = new Board(), cx = panelCx();
+  t.init({}, cx);
+  t.tick(cx);
+  assert.ok(await until(() => t.data));
+  assert.equal(t.current().resume.waiting, "whether to commit the baseline first.");
+  assert.equal(t.answered(t.current().progressAt), false);
+  stub.agents = [{ space: "s1", address: "t3q", status: "working", since: Date.now() - 10000 }];
+  assert.equal(t.answered(t.current().progressAt), true, "it has worked since the notes were written");
+});
+
+test("the orchestrator's notes keep every line, and each file's time is read", () => {
+  const r = parseResume(`## Resume
+- State (2026-12-05): ticket 02 built.
+- Next action: run the seed.
+- Workers: all idle
+- Waiting on user: who runs it.
+- Uncommitted on purpose: scripts/seed.ts
+- Notes: seed only against staging.
+`);
+  assert.deepEqual(r, { state: "ticket 02 built.", next: "run the seed.", workers: "all idle", waiting: "who runs it.", uncommitted: "scripts/seed.ts", notes: "seed only against staging." });
+  const { specs } = gather(fakeRepo());
+  const demo = specs.find((x) => x.name === "demo");
+  assert.ok(demo.mtimes["progress.md"] > 0 && demo.mtimes["01-schema.md"] > 0);
+  const b = buildSpec(demo);
+  assert.equal(b.progressAt, demo.mtimes["progress.md"]);
+  assert.equal(b.lanes.working[0].mtime, demo.mtimes["01-schema.md"]);
+});
+
+test("a worker's live status shows only on the ticket it is on now, not on ones it finished", async () => {
+  stub.reset();
+  const root = fakeRepo();
+  writeFileSync(join(root, ".scratch", "demo", "issues", "02-seed.md"), ticket("02", "Seed", "01", "in-progress"));
+  const dir = join(root, ".scratch", "demo");
+  writeFileSync(join(dir, "progress.md"), `| Ticket | Wave | Worker | Status | Commit |\n|--|--|--|--|--|\n| 01 a | 1 | alpha (m) | done | abc1234 |\n| 02 seed | 2 | alpha (m) | in-progress | |\n| 03 c | 2 | beta (m) | in-review | |\n`);
+  writeFileSync(join(dir, "issues", "03-c.md"), ticket("03", "C", "None", "in-review"));
+  writeFileSync(join(dir, "issues", "01-schema.md"), ticket("01", "Calculator schema", "None", "done"));
+  stub.spaces = [{ id: "s1", active: true, folder: root, machine: null }];
+  const t = new Board(), cx = panelCx();
+  t.init({}, cx);
+  t.tick(cx);
+  assert.ok(await until(() => t.data));
+  const on = t.currentTickets(t.current());
+  assert.deepEqual(on, { alpha: "02", beta: "03" }, "alpha's 01 is done: only 02 is hers now");
+});
+
 test("the panel starts over in another repository and keeps the person's choice of spec per repository", async () => {
   stub.reset();
   const a = fakeRepo(), b = mkdtempSync(join(tmpdir(), "ws-board-empty-"));
