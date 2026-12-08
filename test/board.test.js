@@ -8,7 +8,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { stub } from "./stubs/herdr.js";
 import Board from "../mods/ws-board/main.js";
-import { GATHER, parseGather, parseBlockers, parseTicket, parseTable, parseResume, stateOf, workerNames, sortWorkers, staleNotes, buildSpec, buildSpecs, workerLive, ago } from "../mods/ws-board/board.js";
+import { GATHER, parseGather, parseBlockers, parseTicket, parseTable, parseResume, stateOf, workerNames, sortWorkers, staleNotes, buildSpec, buildSpecs, workerLive, ago, workerTickets, followUp } from "../mods/ws-board/board.js";
 
 const ticket = (n, title, blocked, status, extra = "") =>
   `# ${n}: ${title}\n\nSpec: \`../spec.md\`\n\n**What to build:** something.\n\n**Blocked by:** ${blocked}\n\n**Status:** ${status}\n${extra}\n- [ ] a box\n`;
@@ -210,6 +210,27 @@ test("what waits on you comes from the tickets: awaiting-user and reviewed ones,
   assert.deepEqual(b.needsYou.map((c) => c.id), ["01", "02"], "in-review is the orchestrator's, not yours");
   assert.equal(b.stale, "04 is committed (abc1234), and they still say to commit it");
   assert.deepEqual(b.signature.split("|").sort(), ["1:you", "2:reviewed", "3:review", "4:done"], "every ticket's state, in the table's order");
+});
+
+// An approved follow-up reopens a committed ticket of an earlier wave while the next wave runs.
+const reopened = () => buildSpec({ name: "x", mtime: 0, tickets: [
+  { file: "02-b.md", head: ticket("02", "B", "None", "in-progress") },
+  { file: "06-f.md", head: ticket("06", "F", "None", "reviewed") },
+], progress: "| Ticket | Wave | Worker | Status | Commit |\n|--|--|--|--|--|\n| 01 a | 1 | alpha (m) | done | f35fce0 |\n| 02 b | 2 | alpha (m) | in-progress | |\n| 06 f | 1 | beta (m) | reviewed | a4896e4 |\n" });
+
+test("a reviewed ticket is finished work: its worker is not on it any more", () => {
+  assert.deepEqual(workerTickets(reopened().lanes), { alpha: ["02"] });
+});
+
+test("the wave shown is the one running, not the one a reopened ticket came from", () => {
+  assert.deepEqual(reopened().wave, { n: 2, done: 0, total: 1 });
+});
+
+test("a reviewed ticket that already has a commit waits only for its follow-up", () => {
+  const b = reopened();
+  assert.equal(followUp(b.needsYou[0]), true);
+  assert.equal(followUp({ state: "reviewed", commit: "" }), false);
+  assert.equal(followUp({ state: "done", commit: "a4896e4" }), false);
 });
 
 test("a worker is working, idle (its pane waits), or gone", () => {

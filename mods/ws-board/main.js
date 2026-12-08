@@ -11,7 +11,7 @@
 import { View, div, svg } from "gpui-kit";
 import { v_flex, h_flex } from "gpui-base";
 import { theme, settings, exec, spaces, agents, terminals, layout, window, run, setShared, shared, checking, watchFolder } from "herdr";
-import { GATHER, parseGather, buildSpecs, sortWorkers, workerLive, ago } from "./board.js";
+import { GATHER, parseGather, buildSpecs, sortWorkers, workerLive, workerTickets, followUp, ago } from "./board.js";
 import { repoHead } from "./repo-sync.js";
 
 const KEY = "ws.board";
@@ -235,9 +235,7 @@ export default class Board extends View {
 
   /** The ticket each worker is on now (its working one, else one in review or waiting on you): live status shows only there. */
   currentTickets(b) {
-    const lanes = this.lanesOf(b), on = {};
-    for (const l of ["working", "review", "you"]) for (const c of lanes[l]) for (const w of c.workers) on[w] ??= c.id;
-    return on;
+    return Object.fromEntries(Object.entries(workerTickets(this.lanesOf(b))).map(([w, ids]) => [w, ids[0]]));
   }
 
   card(c, t, mono, spec, workers, on = {}) {
@@ -254,7 +252,7 @@ export default class Board extends View {
       .child(h_flex().gap(5).items_center().flex_wrap()
         .when(c.wave !== null, (e) => e.child(this.chip(t, `W${c.wave}`, t.muted, `wb-w-${spec}-${c.id}`)))
         .when(Boolean(status) && status !== "reviewed", (e) => e.child(this.chip(t, back ? `${status}, orchestrator working` : status, back ? t.dim : tone, `wb-s-${spec}-${c.id}`)))
-        .when(c.state === "reviewed", (e) => e.child(this.chip(t, back ? "reviewed, orchestrator working" : "reviewed, ready to commit", back ? t.dim : tone, `wb-s-${spec}-${c.id}`)))
+        .when(c.state === "reviewed", (e) => e.child(this.chip(t, back ? "reviewed, orchestrator working" : followUp(c) ? "follow-up ready to commit" : "reviewed, ready to commit", back ? t.dim : tone, `wb-s-${spec}-${c.id}`)))
         .children(c.workers.map((w) => this.worker(t, w, workers[w], `wb-k-${spec}-${c.id}-${w}`, on[w] !== c.id)))
         .when(c.waitingOn.length > 0, (e) => e.child(div().text_size(10.5).text_color(t.dim).child("waits for"))
           .children(c.waitingOn.map((b) => this.chip(t, b.id, this.tone(t, b.state ?? "todo"), `wb-b-${spec}-${c.id}-${b.id}`))))
@@ -319,7 +317,7 @@ export default class Board extends View {
       .child(div().flex_none().w(20).font_family(mono).text_size(11).text_color(back ? t.dim : t.blocked).child(c.id))
       .child(div().flex_1().min_w(0).text_size(12).text_color(back ? t.muted : t.foreground).child(c.title))
       .child(div().flex_none().text_size(10.5).text_color(back ? t.dim : t.blocked)
-        .child(back ? "orchestrator is working on it" : c.state === "reviewed" ? "go-ahead to commit" : c.raw.replace(/\s*\(.*$/, "").trim() || "your check"));
+        .child(back ? "orchestrator is working on it" : c.state === "reviewed" ? (followUp(c) ? "commit the follow-up?" : "go-ahead to commit") : c.raw.replace(/\s*\(.*$/, "").trim() || "your check"));
     return v_flex().gap(10)
       .child(v_flex().id("wb-waiting").p(10).gap(6).rounded(8).border_1().border_color(waiting.length ? t.blocked + "66" : t.border).bg(t.surface)
         .child(div().text_size(10.5).text_color(t.dim).child("Waiting on you"))
@@ -341,8 +339,7 @@ export default class Board extends View {
   }
 
   crew(b, t, workers) {
-    const busy = new Map();
-    for (const l of ["working", "review", "you"]) for (const c of b.lanes[l]) for (const w of c.workers) busy.set(w, [...(busy.get(w) ?? []), c.id]);
+    const busy = new Map(Object.entries(workerTickets(b.lanes)));
     // A worker whose terminal is gone (an old tab's) only shows while a ticket is still on it.
     const alive = (w) => workers[w] && workerLive(workers[w], terminals()) !== "gone";
     const names = sortWorkers([...new Set([...Object.keys(workers), ...busy.keys()])].filter((w) => busy.has(w) || (alive(w) && !/^orch/i.test(w))));

@@ -182,6 +182,20 @@ export function staleNotes(/** @type {{ next?: string, waiting?: string, state?:
   return null;
 }
 
+/**
+ * The tickets each worker is on, from the lanes. A `reviewed` ticket is finished work that waits for the commit,
+ * so its worker is not on it any more.
+ */
+export function workerTickets(/** @type {Record<Lane, Card[]>} */ lanes) {
+  /** @type {Record<string, string[]>} */ const on = {};
+  for (const l of /** @type {Lane[]} */ (["working", "review", "you"]))
+    for (const c of lanes[l]) if (c.state !== "reviewed") for (const w of c.workers) (on[w] ??= []).push(c.id);
+  return on;
+}
+
+/** A reviewed ticket that already has a commit was reopened: only its follow-up is left to commit. */
+export const followUp = (/** @type {{ state: State, commit: string }} */ t) => t.state === "reviewed" && /[0-9a-f]{6,}/i.test(t.commit);
+
 /** One spec as lanes: who needs you, what is in flight, what is ready, what waits on which ticket. */
 export function buildSpec(/** @type {RawSpec} */ spec) {
   const rows = parseTable(spec.progress);
@@ -217,7 +231,9 @@ export function buildSpec(/** @type {RawSpec} */ spec) {
   }
   const live = [...lanes.working, ...lanes.review, ...lanes.you].filter((t) => t.wave !== null);
   const pool = live.length ? live : lanes.ready.filter((t) => t.wave !== null);
-  const wave = pool.length ? Math.min(...pool.map((t) => /** @type {number} */ (t.wave))) : null;
+  // Among tickets in flight the latest wave is the one running (an earlier ticket can be reopened); else the first to start.
+  const waves = pool.map((t) => /** @type {number} */ (t.wave));
+  const wave = !waves.length ? null : live.length ? Math.max(...waves) : Math.min(...waves);
   const inWave = wave === null ? [] : tickets.filter((t) => t.wave === wave);
   return {
     name: spec.name, mtime: spec.mtime, progressAt: spec.mtimes?.["progress.md"] ?? 0, total: tickets.length, done: lanes.done.length, lanes,

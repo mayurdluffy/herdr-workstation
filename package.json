@@ -1,6 +1,6 @@
 {
   "name": "@mayurdluffy/herdr-workstation",
-  "version": "0.1.0",
+  "version": "0.1.1",
   "description": "One command turns Herdr desktop into a full agent workstation: review and comment on agent changes, git graph, PRs, an orchestrator board, Markdown preview, usage limits",
   "type": "module",
   "bin": {
