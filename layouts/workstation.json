@@ -56,6 +56,16 @@
           ]
         },
         {
+          "id": "sidebar-pet",
+          "type": "block",
+          "size": {
+            "px": 52
+          },
+          "content": {
+            "mod": "ws-pet"
+          }
+        },
+        {
           "id": "sidebar-footer",
           "type": "block",
           "size": {
